@@ -342,8 +342,17 @@ Dev/extra origins or SQL demo:
 
 Production PWA publish static root `web/` lên Cloudflare Pages:
 
-- Cloudflare cung cấp HTTPS nên không cần self-signed cert cho PWA.
-PWA được build với base `/` và deploy static root tại `/`. `web/_headers` áp dụng cho `/*`.
+```bash
+cd pwa
+(cd web-svelte && npm ci && npm run build)   # web/index.html + web/assets
+./scripts/build-wasm.sh                       # web/wasm/sld.wasm (gitignored)
+./scripts/deploy-pages.sh sld main            # npx wrangler pages deploy web
+```
+
+- `scripts/deploy-pages.sh` yêu cầu `npx wrangler login` (hoặc `CLOUDFLARE_API_TOKEN` có quyền Account → Cloudflare Pages:Edit).
+- Output directory là `web/`, không có build step trên Pages: deploy bản đã build sẵn (Windows/Linux Go toolchain không cần có trên CI).
+- Cloudflare cung cấp HTTPS nên không cần self-signed cert cho PWA. PWA build với base `/` và deploy tại `/`; `web/_headers` áp dụng cho `/*`.
+- Custom domain `labeldesign.coresystem.vn`: Pages project → Custom domains → thêm domain, sau đó trỏ CNAME `labeldesign` về `<project>.pages.dev` (proxied) trong zone `coresystem.vn`.
 - Agent binary không nằm trong Pages bundle; Agent dialog trỏ tới release `pwa-v1.2.0` (Windows/Linux asset chọn theo OS).
 - Release `pwa-v1.2.0` phát hành kèm `sld-agent-windows-amd64.zip`, `sld-agent-linux-amd64.tar.gz` và `SHA256SUMS`. PWA link trực tiếp tới asset đã pin theo tag.
 - Mỗi lần deploy bump `CACHE` trong `web/sw.js`; PWA sẽ hiện banner cập nhật thay vì tự reload khi đang thiết kế.
