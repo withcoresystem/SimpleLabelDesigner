@@ -44,7 +44,7 @@
         await waitFor(() => !modal(doc, 'Template setup'), 5000);
         log(`CUSTOM FONT READY ${family}`, 'ok');
 
-        const customerLayer = [...doc.querySelectorAll('.layer-row .layer-main')].find((item) => item.textContent.includes('Customer'));
+        const customerLayer = [...doc.querySelectorAll('.layer-row .layer-main')].find((item) => item.textContent.includes('Asset name'));
         customerLayer.click();
         await sleep(300);
         const fontControl = await waitFor(() => doc.querySelector('.context-text select[title="Font family"]'), 5000);

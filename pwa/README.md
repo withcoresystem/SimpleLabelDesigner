@@ -211,9 +211,9 @@ Line 2 (object selected):
 - Printer settings (agent): danh sách profile + New printer; lưu display name, paper size, DPI preset/custom, language ZPL/TSPL/ZPL raster, connection TCP 9100 / Windows spooler / USB-parallel / file sink, darkness, speed, offset X/Y, media sensor, gap/mark; Save/Test/Reset/Set default/Delete.
 - Browser print có Page setup riêng: A4/A5/Letter/4×6/Custom, Portrait/Landscape, DPI preset/custom và margin T/R/B/L. Label được căn giữa vùng in; không dùng darkness/speed/offset/gap của agent profile.
 - Label profile dùng Agent print: full pkg/print áp dụng paper size, DPI, darkness, speed, offset, media sensor; hỗ trợ ZPL native, ZPL raster và TSPL native qua TCP/spooler/USB/file.
-- Profile lưu tại agent (`printers.json` cạnh token), tồn tại qua restart; agent v1.2.0. Generic/browser profile bị loại khỏi agent khi migrate. Windows mặc định chỉ seed Network TCP; New printer mặc định Windows printer queue.
+- Profile lưu tại agent (`printers.json` cạnh token), tồn tại qua restart; agent v1.2.1. Generic/browser profile bị loại khỏi agent khi migrate. Windows mặc định chỉ seed Network TCP; New printer mặc định Windows printer queue.
 - Trạng thái lưu/import/agent/export/print tiến độ (ví dụ `Preparing browser print 12/50…`, `Printing 4/50 via agent…`) nằm ở status bar; button bị disable trong lúc xử lý. Status bar không còn nút Preview (Preview đã có ở toolbar); trạng thái agent nằm góc phải, sau `Snap on`.
-- Custom font upload: TTF/OTF được lưu trong IndexedDB (`sld-pwa-fonts`), tự load lại sau reload, dùng cho canvas/WASM Preview/PDF/SVG/browser print; xoá font có confirm. Trước khi agent print, PWA sync các custom font đang dùng qua `POST /v1/fonts` (agent v1.2.0+).
+- Custom font upload: TTF/OTF được lưu trong IndexedDB (`sld-pwa-fonts`), tự load lại sau reload, dùng cho canvas/WASM Preview/PDF/SVG/browser print; xoá font có confirm. Trước khi agent print, PWA sync các custom font đang dùng qua `POST /v1/fonts` (agent v1.2.1+).
 - Dynamic data profiles: connection fields + query + formats JSON được lưu local (`sld.dataProfiles`); password không lưu. Chọn profile để điền lại nhanh, Load via agent thành công sẽ tự lưu/cập nhật profile.
 - Offline pack trong Help: tải WASM renderer + Latin fonts vào Cache Storage; sau đó Preview/Export/browser print hoạt động offline. CJK fonts vẫn load on-demand.
 - Status bar có nút chuyển record `« ‹ Data · 3/50 › »`; đổi record cập nhật canvas/validation ngay, đồng bộ với Preview.
@@ -308,11 +308,11 @@ Agent query guard:
 
 ## Security hardening (single-user)
 
-Agent v1.2.0 hardens the local link while keeping the single-user flow:
+Agent v1.2.1 hardens the local link while keeping the single-user flow:
 
 - Pair code generated automatically is single-use and expires after 15 minutes; `/v1/pair` is rate-limited (8 failed attempts/minute, 60s lockout). `-pair-code` is intended for development/tests.
 - `POST /v1/token/rotate` (authenticated) rotates and persists the bearer token; PWA Agent dialog has **Rotate token**.
-- CORS allowlist: loopback/localhost origins are allowed automatically. Production release builds bake the PWA origin(s) via `defaultAllowedOrigins` (`scripts/build-agent-release.sh https://labeldesign.coresystem.vn 1.2.0`), so end users do not pass flags. `-allowed-origins` remains available for dev/extra origins. Disallowed Origins receive 403.
+- CORS allowlist: loopback/localhost origins are allowed automatically. Production release builds bake the PWA origin(s) via `defaultAllowedOrigins` (`scripts/build-agent-release.sh https://labeldesign.coresystem.vn 1.2.1`), so end users do not pass flags. `-allowed-origins` remains available for dev/extra origins. Disallowed Origins receive 403.
 - Dynamic data: SQLite paths must resolve under `-sqlite-roots` (default: agent working directory + jobs directory); SQL Server hosts must be listed in `-sql-hosts`; queries get `-query-timeout` (default 15s), max 4000 chars, no comments/semicolon/multiple statements/DML/DDL keywords. `-sql-trust-cert` is false by default for SQL Server TLS validation.
 - Print: `/v1/print` rejects TCP address override (use saved printer profiles); job files are `0600` and jobs dir `0700`.
 - Font sync `/v1/fonts`: max 8 fonts, 32 MB decoded total per request.
@@ -323,7 +323,7 @@ Start agent examples:
 Production release build (bakes the origin into the exe; include `start-agent.cmd` + SHA256SUMS in the GitHub release):
 
 ```bash
-scripts/build-agent-release.sh https://labeldesign.coresystem.vn 1.2.0
+scripts/build-agent-release.sh https://labeldesign.coresystem.vn 1.2.1
 ```
 
 End-user flow:
@@ -353,8 +353,8 @@ cd pwa
 - Output directory là `web/`, không có build step trên Pages: deploy bản đã build sẵn (Windows/Linux Go toolchain không cần có trên CI).
 - Cloudflare cung cấp HTTPS nên không cần self-signed cert cho PWA. PWA build với base `/` và deploy tại `/`; `web/_headers` áp dụng cho `/*`.
 - Custom domain `labeldesign.coresystem.vn`: Pages project → Custom domains → thêm domain, sau đó trỏ CNAME `labeldesign` về `<project>.pages.dev` (proxied) trong zone `coresystem.vn`.
-- Agent binary không nằm trong Pages bundle; Agent dialog trỏ tới release `pwa-v1.2.0` (Windows/Linux asset chọn theo OS).
-- Release `pwa-v1.2.0` phát hành kèm `sld-agent-windows-amd64.zip`, `sld-agent-linux-amd64.tar.gz` và `SHA256SUMS`. PWA link trực tiếp tới asset đã pin theo tag.
+- Agent binary không nằm trong Pages bundle; Agent dialog trỏ tới release `pwa-v1.2.1` (Windows/Linux asset chọn theo OS).
+- Release `pwa-v1.2.1` phát hành kèm `sld-agent-windows-amd64.zip`, `sld-agent-linux-amd64.tar.gz` và `SHA256SUMS`. PWA link trực tiếp tới asset đã pin theo tag.
 - Mỗi lần deploy bump `CACHE` trong `web/sw.js`; PWA sẽ hiện banner cập nhật thay vì tự reload khi đang thiết kế.
 
 ## Test tự động
@@ -459,7 +459,7 @@ Môi trường test:
 | Editor: SVG favicon + 2-row toolbar | PASS |
 | Editor: panel toggles L/R | PASS |
 | Editor: Custom DPI 450 | PASS |
-| Editor: About v1.2.0 + Help desktop link | PASS |
+| Editor: About v1.2.1 + Help desktop link | PASS |
 | Editor: Print dialog grouped controls | PASS |
 | Agent: full pkg/print native/raster label print | PASS |
 | Agent: TCP/spooler/USB connections, no generic agent profile | PASS |
@@ -510,7 +510,7 @@ Môi trường test:
 | Editor: Excel worksheet picker/source persists after reload | PASS |
 | Editor: Column format dialog cho static data (C-ALPHA / 12 pcs) + persist sau reload | PASS |
 | Editor: Column format dialog cho dynamic rows (x-alpha / 12 units) | PASS |
-| Editor: custom font sync `/v1/fonts` trước agent print (agent v1.2.0) | PASS |
+| Editor: custom font sync `/v1/fonts` trước agent print (agent v1.2.1) | PASS |
 | Agent security: CORS disallowed 403, pair reuse blocked, token rotate, old token 401 | PASS |
 | Agent security: SQLite root escape, DML query, SQL host allowlist, address override, font limit | PASS |
 | PWA: CSP `_headers` editor + WASM + CSV/format works | PASS |

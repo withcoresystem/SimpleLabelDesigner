@@ -8,6 +8,7 @@
   import { getRecord, getRows, setRows } from './lib/dataset'
   import { resolveCodePattern } from './lib/code'
   import { clearCustomFonts, listCustomFonts } from './lib/fonts'
+  import defaultTemplateJson from './lib/default-template.json'
 
   interface PrinterProfile {
     id: string
@@ -172,51 +173,10 @@
     }
   }
 
+  const defaultTemplate = defaultTemplateJson as unknown as TemplateDoc
+
   function sampleDoc(): TemplateDoc {
-    return {
-      schemaVersion: 2,
-      id: 'local_spike',
-      name: 'Konva Editor Spike',
-      version: 1,
-      size: { widthMm: 150, heightMm: 100 },
-      dpi: 203,
-      layout: {
-        media: 'label',
-        orientation: 'landscape',
-        mediaWidthMm: 150,
-        mediaHeightMm: 100,
-        margin: { top: 0, right: 0, bottom: 0, left: 0 },
-        columns: 1,
-        rows: 1,
-      },
-      elements: [
-        {
-          id: 'title', type: 'text', name: 'Title', x: 6, y: 6, w: 138, h: 16, rotation: 0, z: 1,
-          text: 'SLD WEB EDITOR',
-          style: { fontFamily: 'Noto Sans', fontSizePt: 28, bold: true, align: 'left', color: '#0f172a' },
-        },
-        {
-          id: 'customer', type: 'text', name: 'Customer', x: 6, y: 30, w: 138, h: 12, rotation: 0, z: 1,
-          text: '{{customer}}',
-          style: { fontFamily: 'Noto Sans', fontSizePt: 18, bold: true, align: 'left', color: '#0f172a' },
-        },
-        {
-          id: 'order', type: 'text', name: 'Order', x: 6, y: 48, w: 100, h: 9, rotation: 0, z: 1,
-          text: 'Order: {{order_no}}',
-          style: { fontFamily: 'Noto Sans', fontSizePt: 11, align: 'left', color: '#334155' },
-        },
-        {
-          id: 'barcode', type: 'barcode', name: 'Barcode', x: 6, y: 64, w: 80, h: 24, rotation: 0, z: 1,
-          barcode: { symbology: 'code128', data: 'ORD-SO-1001', showText: true },
-          style: { color: '#0f172a' },
-        },
-        {
-          id: 'box', type: 'rect', name: 'Box', x: 94, y: 62, w: 50, h: 28, rotation: 0, z: 0,
-          shape: 'roundrect',
-          style: { fill: '#ecfdf5', stroke: '#0f766e', strokeWidthMm: 0.4, cornerRadiusMm: 2 },
-        },
-      ],
-    }
+    return JSON.parse(JSON.stringify(defaultTemplate)) as TemplateDoc
   }
 
   let doc = $state<TemplateDoc>(sampleDoc())
@@ -262,8 +222,8 @@
   let speed = $state(4)
 
   const AGENT_URL = 'http://127.0.0.1:17890'
-  const APP_VERSION = '1.2.0'
-  const AGENT_RELEASE_TAG = 'pwa-v1.2.0'
+  const APP_VERSION = '1.2.1'
+  const AGENT_RELEASE_TAG = 'pwa-v1.2.1'
   const AGENT_RELEASES_URL = `https://github.com/withcoresystem/SimpleLabelDesigner/releases/tag/${AGENT_RELEASE_TAG}`
   const AGENT_WINDOWS_URL = `https://github.com/withcoresystem/SimpleLabelDesigner/releases/download/${AGENT_RELEASE_TAG}/sld-agent-windows-amd64.zip`
   const AGENT_LINUX_URL = `https://github.com/withcoresystem/SimpleLabelDesigner/releases/download/${AGENT_RELEASE_TAG}/sld-agent-linux-amd64.tar.gz`

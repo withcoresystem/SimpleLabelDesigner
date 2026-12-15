@@ -39,7 +39,7 @@
         expectState(doc, { Undo: true, Redo: true, Cut: true, Copy: true, Paste: true, Duplicate: true, Delete: true });
         log('INITIAL TOOLBAR DISABLED OK', 'ok');
 
-        const customer = [...doc.querySelectorAll('.layer-row .layer-main')].find((item) => item.textContent.includes('Customer'));
+        const customer = [...doc.querySelectorAll('.layer-row .layer-main')].find((item) => item.textContent.includes('Asset name'));
         customer.click();
         await waitFor(() => !disabled(doc, 'Copy') && !disabled(doc, 'Cut') && !disabled(doc, 'Duplicate') && !disabled(doc, 'Delete'), 5000);
         expectState(doc, { Undo: true, Redo: true, Cut: false, Copy: false, Paste: true, Duplicate: false, Delete: false });
@@ -53,33 +53,33 @@
         button(doc, 'Delete').click();
         await waitFor(() => disabled(doc, 'Delete') && !disabled(doc, 'Undo'), 5000);
         expectState(doc, { Undo: false, Redo: true, Cut: true, Copy: true, Paste: false, Duplicate: true, Delete: true });
-        if (layerNames(doc).some((name) => name.includes('Customer'))) throw new Error('Customer was not deleted');
+        if (layerNames(doc).some((name) => name.includes('Asset name'))) throw new Error('Asset name was not deleted');
         log('DELETE ENABLES UNDO + DISABLES SELECTION ACTIONS OK', 'ok');
 
         button(doc, 'Undo').click();
         await waitFor(() => disabled(doc, 'Undo') && !disabled(doc, 'Redo'), 5000);
-        if (!layerNames(doc).some((name) => name.includes('Customer'))) throw new Error('Undo did not restore Customer');
+        if (!layerNames(doc).some((name) => name.includes('Asset name'))) throw new Error('Undo did not restore Asset name');
         expectState(doc, { Undo: true, Redo: false, Cut: true, Copy: true, Paste: false, Duplicate: true, Delete: true });
         log('UNDO RESTORES + ENABLES REDO OK', 'ok');
 
         button(doc, 'Redo').click();
         await waitFor(() => !disabled(doc, 'Undo') && disabled(doc, 'Redo'), 5000);
-        if (layerNames(doc).some((name) => name.includes('Customer'))) throw new Error('Redo did not re-delete Customer');
+        if (layerNames(doc).some((name) => name.includes('Asset name'))) throw new Error('Redo did not re-delete Asset name');
         log('REDO RE-APPLIES + DISABLES REDO OK', 'ok');
 
         button(doc, 'Undo').click();
         await waitFor(() => disabled(doc, 'Undo') && !disabled(doc, 'Redo'), 5000);
-        if (!layerNames(doc).some((name) => name.includes('Customer'))) throw new Error('Second undo did not restore Customer');
+        if (!layerNames(doc).some((name) => name.includes('Asset name'))) throw new Error('Second undo did not restore Asset name');
 
         button(doc, 'Paste').click();
         await waitFor(() => !disabled(doc, 'Delete') && !disabled(doc, 'Undo'), 5000);
-        if (!layerNames(doc).some((name) => name.includes('Customer copy'))) throw new Error('Paste did not create Customer copy');
+        if (!layerNames(doc).some((name) => name.includes('Asset name copy'))) throw new Error('Paste did not create Asset name copy');
         expectState(doc, { Undo: false, Redo: true, Cut: false, Copy: false, Paste: false, Duplicate: false, Delete: false });
         log('PASTE SELECTS COPY + TRUNCATES REDO OK', 'ok');
 
         button(doc, 'Cut').click();
         await waitFor(() => disabled(doc, 'Delete') && !disabled(doc, 'Undo'), 5000);
-        if (layerNames(doc).some((name) => name.includes('Customer copy'))) throw new Error('Cut did not remove pasted copy');
+        if (layerNames(doc).some((name) => name.includes('Asset name copy'))) throw new Error('Cut did not remove pasted copy');
         expectState(doc, { Undo: false, Redo: true, Cut: true, Copy: true, Paste: false, Duplicate: true, Delete: true });
         log('CUT DISABLES SELECTION ACTIONS + KEEPS PASTE OK', 'ok');
 

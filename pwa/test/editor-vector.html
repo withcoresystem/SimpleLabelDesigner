@@ -101,14 +101,14 @@
           const patternField = [...setupModal.querySelectorAll("label.field")].find((item) => item.querySelector("span")?.textContent.trim() === "Pattern");
           const patternInput = patternField?.querySelector("input");
           if (!patternInput) throw new Error("code pattern field missing");
-          patternInput.value = "{{customer}}-{{seq:5}}-{{check}}";
+          patternInput.value = "{{asset_tag}}-{{seq:5}}-{{check}}";
           patternInput.dispatchEvent(new Event("input", { bubbles: true }));
           await sleep(300);
           setupModal.querySelector(".modal-head .icon-btn").click();
           await waitFor(() => ![...doc.querySelectorAll(".modal")].some((item) => item.querySelector("h2")?.textContent.trim() === "Template setup"), 5000);
           const codedSvg = await exportCurrent("svg");
           const codedText = await codedSvg.text();
-          if (!codedText.includes("C-ALPHA-00001-")) throw new Error("generated code missing from SVG export");
+          if (!codedText.includes("FA-2026-0001-00001-")) throw new Error("generated code missing from SVG export");
           if (codedText.includes("{{code}}")) throw new Error("code token was not resolved");
           log(`CODE GENERATOR EXPORT OK ${codedSvg.size} bytes`, "ok");
 

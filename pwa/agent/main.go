@@ -46,8 +46,8 @@ import (
 
 var (
 	// version and defaultAllowedOrigins can be overridden at build time:
-	//   go build -ldflags "-X main.version=0.3.4 -X main.defaultAllowedOrigins=https://sld.example.com"
-	version               = "1.2.0"
+	//   go build -ldflags "-X main.version=1.2.1 -X main.defaultAllowedOrigins=https://sld.example.com"
+	version               = "1.2.1"
 	defaultAllowedOrigins = ""
 )
 

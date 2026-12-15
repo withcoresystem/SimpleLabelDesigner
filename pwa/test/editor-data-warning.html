@@ -43,8 +43,8 @@
         const binding = await waitFor(() => [...doc.querySelectorAll('.modal')].find((item) => item.querySelector('h2')?.textContent.trim() === 'Data source & binding'), 10000);
         const warning = await waitFor(() => binding.querySelector('.data-warning-list'), 5000);
         const warningText = warning.textContent.replace(/\s+/g, ' ');
-        if (!warningText.includes('customer') || !warningText.includes('not found in current record')) throw new Error(`customer warning missing: ${warningText}`);
-        if (!warningText.includes('order_no')) throw new Error(`order_no warning missing: ${warningText}`);
+        if (!warningText.includes('machine_type') || !warningText.includes('not found in current record')) throw new Error(`machine_type warning missing: ${warningText}`);
+        if (!warningText.includes('maintenance_due')) throw new Error(`maintenance_due warning missing: ${warningText}`);
         if (!warningText.includes('Bind to an available column') && !warningText.includes('Check the data source')) throw new Error(`warning suggestion missing: ${warningText}`);
         log('BINDING PANEL MISSING FIELD WARNING OK', 'ok');
         binding.querySelector('.modal-foot button').click();
@@ -53,7 +53,7 @@
         doc.querySelector('button[title="Validate"]').click();
         const validation = await waitFor(() => modal(doc, 'Validation'), 10000);
         const validationWarning = validation.querySelector('.data-warning-list');
-        if (!validationWarning || !validationWarning.textContent.includes('customer')) throw new Error('validation missing field warning missing');
+        if (!validationWarning || !validationWarning.textContent.includes('machine_type')) throw new Error('validation missing field warning missing');
         log('VALIDATION MISSING FIELD WARNING OK', 'ok');
 
         document.body.dataset.state = 'done';

@@ -1,0 +1,566 @@
+{
+  "schemaVersion": 2,
+  "id": "tpl_fixed_asset_4x6",
+  "name": "fixed-asset-tag-4x6",
+  "version": 3,
+  "size": {
+    "widthMm": 152.4,
+    "heightMm": 101.6
+  },
+  "dpi": 203,
+  "layout": {
+    "media": "4x6",
+    "orientation": "landscape",
+    "mediaWidthMm": 152.4,
+    "mediaHeightMm": 101.6,
+    "margin": {
+      "top": 0,
+      "right": 0,
+      "bottom": 0,
+      "left": 0
+    },
+    "columns": 1,
+    "rows": 1
+  },
+  "metadata": {
+    "description": "Fixed asset tag for factory machinery and equipment.",
+    "author": "CORESYSTEM VN",
+    "company": "CORESYSTEM VN",
+    "department": "Label Engineering",
+    "tags": [
+      "fixed-asset",
+      "factory",
+      "maintenance",
+      "4x6",
+      "landscape"
+    ],
+    "revision": "1",
+    "notes": "Generic 4x6 label template with sample dataset.",
+    "createdAt": "2026-12-05T00:00:00Z",
+    "modifiedAt": "2026-12-15T06:07:25Z"
+  },
+  "elements": [
+    {
+      "id": "header",
+      "type": "rect",
+      "name": "Header",
+      "x": 0,
+      "y": 0,
+      "w": 152.4,
+      "h": 19,
+      "rotation": 0,
+      "z": 1,
+      "style": {
+        "fill": "#0f172a"
+      }
+    },
+    {
+      "id": "accent",
+      "type": "rect",
+      "name": "Accent",
+      "x": 0,
+      "y": 19,
+      "w": 152.4,
+      "h": 1.2,
+      "rotation": 0,
+      "z": 1,
+      "style": {
+        "fill": "#14b8a6"
+      }
+    },
+    {
+      "id": "title",
+      "type": "text",
+      "name": "Title",
+      "x": 6,
+      "y": 3.2,
+      "w": 95,
+      "h": 7,
+      "rotation": 0,
+      "z": 2,
+      "style": {
+        "fontFamily": "Noto Sans",
+        "fontSizePt": 18,
+        "bold": true,
+        "align": "left",
+        "verticalAlign": "top",
+        "color": "#ffffff"
+      },
+      "text": "FIXED ASSET TAG"
+    },
+    {
+      "id": "subtitle",
+      "type": "text",
+      "name": "Subtitle",
+      "x": 6,
+      "y": 11.2,
+      "w": 95,
+      "h": 4,
+      "rotation": 0,
+      "z": 2,
+      "style": {
+        "fontFamily": "Noto Sans",
+        "fontSizePt": 7,
+        "bold": true,
+        "align": "left",
+        "verticalAlign": "top",
+        "color": "#94a3b8"
+      },
+      "text": "FACTORY EQUIPMENT REGISTER"
+    },
+    {
+      "id": "company",
+      "type": "text",
+      "name": "Company",
+      "x": 112,
+      "y": 5.2,
+      "w": 34,
+      "h": 5,
+      "rotation": 0,
+      "z": 2,
+      "style": {
+        "fontFamily": "Noto Sans",
+        "fontSizePt": 10,
+        "bold": true,
+        "align": "right",
+        "verticalAlign": "top",
+        "color": "#ffffff"
+      },
+      "text": "CORESYSTEM VN"
+    },
+    {
+      "id": "company_sub",
+      "type": "text",
+      "name": "Company subtitle",
+      "x": 112,
+      "y": 10.8,
+      "w": 34,
+      "h": 4,
+      "rotation": 0,
+      "z": 2,
+      "style": {
+        "fontFamily": "Noto Sans",
+        "fontSizePt": 6,
+        "align": "right",
+        "verticalAlign": "top",
+        "color": "#94a3b8"
+      },
+      "text": "ASSET MANAGEMENT"
+    },
+    {
+      "id": "asset_tag",
+      "type": "text",
+      "name": "Asset tag",
+      "x": 6,
+      "y": 23,
+      "w": 76,
+      "h": 11,
+      "rotation": 0,
+      "z": 3,
+      "style": {
+        "fontFamily": "Noto Sans",
+        "fontSizePt": 22,
+        "bold": true,
+        "align": "left",
+        "verticalAlign": "top",
+        "color": "#0f766e"
+      },
+      "text": "{{asset_tag}}"
+    },
+    {
+      "id": "asset_name",
+      "type": "text",
+      "name": "Asset name",
+      "x": 6,
+      "y": 33,
+      "w": 90,
+      "h": 7,
+      "rotation": 0,
+      "z": 3,
+      "style": {
+        "fontFamily": "Noto Sans",
+        "fontSizePt": 12,
+        "bold": true,
+        "align": "left",
+        "verticalAlign": "top",
+        "color": "#111827"
+      },
+      "text": "{{asset_name}}"
+    },
+    {
+      "id": "status_badge",
+      "type": "rect",
+      "name": "Status badge",
+      "x": 6,
+      "y": 42,
+      "w": 34,
+      "h": 5.6,
+      "rotation": 0,
+      "z": 2,
+      "style": {
+        "fill": "#dcfce7",
+        "stroke": "#86efac",
+        "strokeWidthMm": 0.15,
+        "cornerRadiusMm": 2
+      }
+    },
+    {
+      "id": "status",
+      "type": "text",
+      "name": "Status",
+      "x": 7,
+      "y": 42.8,
+      "w": 32,
+      "h": 4,
+      "rotation": 0,
+      "z": 3,
+      "style": {
+        "fontFamily": "Noto Sans",
+        "fontSizePt": 7,
+        "bold": true,
+        "align": "center",
+        "verticalAlign": "middle",
+        "color": "#166534"
+      },
+      "text": "{{status}}"
+    },
+    {
+      "id": "location",
+      "type": "text",
+      "name": "Location",
+      "x": 44,
+      "y": 43.5,
+      "w": 54,
+      "h": 4,
+      "rotation": 0,
+      "z": 3,
+      "style": {
+        "fontFamily": "Noto Sans",
+        "fontSizePt": 8,
+        "align": "left",
+        "verticalAlign": "middle",
+        "color": "#475569"
+      },
+      "text": "{{location}} · {{department}}"
+    },
+    {
+      "id": "qr",
+      "type": "barcode",
+      "name": "Asset QR",
+      "x": 119,
+      "y": 24,
+      "w": 27,
+      "h": 27,
+      "rotation": 0,
+      "z": 3,
+      "style": {
+        "color": "#111827"
+      },
+      "barcode": {
+        "symbology": "qr",
+        "data": "{{asset_tag}}",
+        "errorCorrection": "M"
+      }
+    },
+    {
+      "id": "qr_caption",
+      "type": "text",
+      "name": "QR caption",
+      "x": 119,
+      "y": 54,
+      "w": 27,
+      "h": 3.5,
+      "rotation": 0,
+      "z": 3,
+      "style": {
+        "fontFamily": "Noto Sans",
+        "fontSizePt": 5.5,
+        "bold": true,
+        "align": "center",
+        "verticalAlign": "top",
+        "color": "#475569"
+      },
+      "text": "SCAN ASSET"
+    },
+    {
+      "id": "barcode",
+      "type": "barcode",
+      "name": "Asset barcode",
+      "x": 6,
+      "y": 51,
+      "w": 102.3,
+      "h": 13,
+      "rotation": 0,
+      "z": 3,
+      "style": {
+        "color": "#111827"
+      },
+      "barcode": {
+        "symbology": "code128",
+        "data": "{{asset_tag}}",
+        "showText": true
+      }
+    },
+    {
+      "id": "details",
+      "type": "table",
+      "name": "Asset details",
+      "x": 6,
+      "y": 66.5,
+      "w": 102,
+      "h": 28.5,
+      "rotation": 0,
+      "z": 2,
+      "style": {
+        "fontFamily": "Noto Sans",
+        "fontSizePt": 7.5,
+        "color": "#111827"
+      },
+      "table": {
+        "columns": [
+          26,
+          76
+        ],
+        "rows": [
+          {
+            "heightMm": 4.2,
+            "cells": [
+              {
+                "text": "FIELD",
+                "align": "center",
+                "bold": true,
+                "fontSizePt": 7.5,
+                "color": "#334155",
+                "fill": "#e2e8f0"
+              },
+              {
+                "text": "VALUE",
+                "align": "center",
+                "bold": true,
+                "fontSizePt": 7.5,
+                "color": "#334155",
+                "fill": "#e2e8f0"
+              }
+            ]
+          },
+          {
+            "heightMm": 4.05,
+            "cells": [
+              {
+                "text": "TYPE",
+                "bold": true,
+                "color": "#0f766e"
+              },
+              {
+                "text": "{{machine_type}}"
+              }
+            ]
+          },
+          {
+            "heightMm": 4.05,
+            "cells": [
+              {
+                "text": "MAKE / MODEL",
+                "bold": true,
+                "color": "#0f766e"
+              },
+              {
+                "text": "{{manufacturer}} · {{model}}"
+              }
+            ]
+          },
+          {
+            "heightMm": 4.05,
+            "cells": [
+              {
+                "text": "SERIAL",
+                "bold": true,
+                "color": "#0f766e"
+              },
+              {
+                "text": "{{serial}}"
+              }
+            ]
+          },
+          {
+            "heightMm": 4.05,
+            "cells": [
+              {
+                "text": "PURCHASED",
+                "bold": true,
+                "color": "#0f766e"
+              },
+              {
+                "text": "{{purchase_date}}"
+              }
+            ]
+          },
+          {
+            "heightMm": 4.05,
+            "cells": [
+              {
+                "text": "OPERATOR",
+                "bold": true,
+                "color": "#0f766e"
+              },
+              {
+                "text": "{{operator}}"
+              }
+            ]
+          },
+          {
+            "heightMm": 4.05,
+            "cells": [
+              {
+                "text": "CAPACITY",
+                "bold": true,
+                "color": "#0f766e"
+              },
+              {
+                "text": "{{capacity}}"
+              }
+            ]
+          }
+        ],
+        "borderColor": "#cbd5e1",
+        "borderWidthMm": 0.15,
+        "cellPaddingMm": 0.3,
+        "headerRows": 1,
+        "headerAlign": "center",
+        "headerVerticalAlign": "middle",
+        "dataAlign": "left",
+        "dataVerticalAlign": "middle"
+      }
+    },
+    {
+      "id": "service_box",
+      "type": "rect",
+      "name": "Service box",
+      "x": 112,
+      "y": 66.5,
+      "w": 34.4,
+      "h": 28.5,
+      "rotation": 0,
+      "z": 1,
+      "style": {
+        "fill": "#f0fdfa",
+        "stroke": "#99f6e4",
+        "strokeWidthMm": 0.2,
+        "cornerRadiusMm": 2
+      }
+    },
+    {
+      "id": "service_label",
+      "type": "text",
+      "name": "Next service label",
+      "x": 114,
+      "y": 68.5,
+      "w": 30,
+      "h": 3,
+      "rotation": 0,
+      "z": 2,
+      "style": {
+        "fontFamily": "Noto Sans",
+        "fontSizePt": 6,
+        "bold": true,
+        "align": "left",
+        "verticalAlign": "top",
+        "color": "#0f766e"
+      },
+      "text": "NEXT SERVICE"
+    },
+    {
+      "id": "service_date",
+      "type": "text",
+      "name": "Next service date",
+      "x": 114,
+      "y": 72.5,
+      "w": 30,
+      "h": 5,
+      "rotation": 0,
+      "z": 2,
+      "style": {
+        "fontFamily": "Noto Sans",
+        "fontSizePt": 9,
+        "bold": true,
+        "align": "left",
+        "verticalAlign": "top",
+        "color": "#111827"
+      },
+      "text": "{{maintenance_due}}"
+    },
+    {
+      "id": "warranty_label",
+      "type": "text",
+      "name": "Warranty label",
+      "x": 114,
+      "y": 80.5,
+      "w": 30,
+      "h": 3,
+      "rotation": 0,
+      "z": 2,
+      "style": {
+        "fontFamily": "Noto Sans",
+        "fontSizePt": 6,
+        "bold": true,
+        "align": "left",
+        "verticalAlign": "top",
+        "color": "#0f766e"
+      },
+      "text": "WARRANTY UNTIL"
+    },
+    {
+      "id": "warranty_date",
+      "type": "text",
+      "name": "Warranty date",
+      "x": 114,
+      "y": 84.5,
+      "w": 30,
+      "h": 5,
+      "rotation": 0,
+      "z": 2,
+      "style": {
+        "fontFamily": "Noto Sans",
+        "fontSizePt": 8,
+        "bold": true,
+        "align": "left",
+        "verticalAlign": "top",
+        "color": "#111827"
+      },
+      "text": "{{warranty_until}}"
+    },
+    {
+      "id": "footer_line",
+      "type": "rect",
+      "name": "Footer line",
+      "x": 6,
+      "y": 96.5,
+      "w": 140,
+      "h": 0.25,
+      "rotation": 0,
+      "z": 1,
+      "style": {
+        "fill": "#e2e8f0"
+      }
+    },
+    {
+      "id": "footer",
+      "type": "text",
+      "name": "Footer",
+      "x": 6,
+      "y": 98.2,
+      "w": 140,
+      "h": 3.2,
+      "rotation": 0,
+      "z": 2,
+      "style": {
+        "fontFamily": "Noto Sans",
+        "fontSizePt": 5.5,
+        "align": "center",
+        "verticalAlign": "top",
+        "color": "#94a3b8"
+      },
+      "text": "CORESYSTEM VN · FIXED ASSET REGISTER · {{asset_tag}}"
+    }
+  ]
+}
