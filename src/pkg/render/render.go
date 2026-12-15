@@ -2,7 +2,6 @@ package render
 
 import (
 	"bytes"
-	"embed"
 	"fmt"
 	"image"
 	"image/color"
@@ -30,9 +29,6 @@ import (
 	"golang.org/x/image/font/opentype"
 	"golang.org/x/text/unicode/norm"
 )
-
-//go:embed assets/fonts/NotoSans-Regular.ttf assets/fonts/NotoSans-Bold.ttf assets/fonts/NotoSans-Italic.ttf assets/fonts/NotoSans-BoldItalic.ttf assets/fonts/NotoSansKR-Regular.otf assets/fonts/NotoSansKR-Bold.otf
-var fontFS embed.FS
 
 // Options controls rendering.
 type Options struct {
@@ -66,46 +62,17 @@ var (
 
 const faceCacheMax = 32
 
-func loadFonts() error {
-	fontOnce.Do(func() {
-		regularTTF, fontErr = parseFont("assets/fonts/NotoSans-Regular.ttf")
-		if fontErr != nil {
-			return
-		}
-		boldTTF, fontErr = parseFont("assets/fonts/NotoSans-Bold.ttf")
-		if fontErr != nil {
-			return
-		}
-		italicTTF, fontErr = parseFont("assets/fonts/NotoSans-Italic.ttf")
-		if fontErr != nil {
-			return
-		}
-		boldItalicTTF, fontErr = parseFont("assets/fonts/NotoSans-BoldItalic.ttf")
-		if fontErr != nil {
-			return
-		}
-		cjkRegularTTF, fontErr = parseFont("assets/fonts/NotoSansKR-Regular.otf")
-		if fontErr != nil {
-			return
-		}
-		cjkBoldTTF, fontErr = parseFont("assets/fonts/NotoSansKR-Bold.otf")
-	})
-	return fontErr
-}
-
-func parseFont(path string) (*opentype.Font, error) {
-	data, err := fontFS.ReadFile(path)
-	if err != nil {
-		return nil, err
-	}
-	return opentype.Parse(data)
-}
-
 func fontFace(family string, bold, italic bool, sizePx float64) (font.Face, error) {
 	family = strings.TrimSpace(family)
+	lookup := family
+	if lookup == "" {
+		lookup = "Noto Sans"
+	}
 	var fnt *opentype.Font
-	cacheKey := fmt.Sprintf("%t:%t:%.1f", bold, italic, sizePx)
-	if family != "" && !strings.EqualFold(family, "Noto Sans") {
+	cacheKey := fmt.Sprintf("rt:%s:%t:%t:%.1f", strings.ToLower(lookup), bold, italic, sizePx)
+	if registered := runtimeFont(lookup, bold, italic); registered != nil {
+		fnt = registered
+	} else if family != "" && !strings.EqualFold(family, "Noto Sans") {
 		if path := systemFontFile(family, bold, italic); path != "" {
 			if parsed, err := loadSystemFont(path); err == nil {
 				fnt = parsed
@@ -117,6 +84,12 @@ func fontFace(family string, bold, italic bool, sizePx float64) (font.Face, erro
 		if err := loadFonts(); err != nil {
 			return nil, err
 		}
+		if registered := runtimeFont(lookup, bold, italic); registered != nil {
+			fnt = registered
+			cacheKey = fmt.Sprintf("rt:%s:%t:%t:%.1f", strings.ToLower(lookup), bold, italic, sizePx)
+		}
+	}
+	if fnt == nil {
 		if strings.EqualFold(family, "Noto Sans KR") {
 			if bold && cjkBoldTTF != nil {
 				fnt = cjkBoldTTF
@@ -135,7 +108,17 @@ func fontFace(family string, bold, italic bool, sizePx float64) (font.Face, erro
 			default:
 				fnt = regularTTF
 			}
+			cacheKey = fmt.Sprintf("emb:%t:%t:%.1f", bold, italic, sizePx)
 		}
+	}
+	if fnt == nil {
+		fnt = runtimeFont("Noto Sans", bold, italic)
+		if fnt != nil {
+			cacheKey = fmt.Sprintf("fallback:%t:%t:%.1f", bold, italic, sizePx)
+		}
+	}
+	if fnt == nil {
+		return nil, fmt.Errorf("font %q (bold=%t italic=%t) is not registered; load a web font or use the embedded desktop build", family, bold, italic)
 	}
 	faceMu.Lock()
 	defer faceMu.Unlock()

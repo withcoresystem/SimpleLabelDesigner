@@ -1,0 +1,16 @@
+.build/
+.certs/
+node_modules/
+web-svelte/node_modules/
+agent/agent
+agent/agent-token
+agent/pair-code.txt
+agent/jobs/
+sld-agent
+*.log
+wasm/sld.wasm
+wasm/wasm_exec.js
+web/wasm/
+build/
+__pycache__/
+*.pyc

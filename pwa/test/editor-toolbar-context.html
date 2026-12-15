@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>SLD editor contextual toolbar test</title>
+  <style>
+    body { font: 14px/1.5 monospace; padding: 20px; background: #f8fafc; color: #0f172a; }
+    pre { background: #fff; border: 1px solid #dbe3ec; border-radius: 8px; padding: 14px; white-space: pre-wrap; }
+    iframe { width: 1400px; height: 900px; border: 1px solid #94a3b8; }
+    .ok { color: #047857; } .err { color: #b42318; }
+  </style>
+</head>
+<body>
+  <h1>SLD editor contextual toolbar enable/disable</h1>
+  <pre id="out">running…</pre>
+  <iframe id="app" src="/" title="SLD Editor"></iframe>
+  <script>
+    const out = document.getElementById('out');
+    const frame = document.getElementById('app');
+    const log = (line, cls = '') => { const span = document.createElement('span'); span.className = cls; span.textContent = line + '\n'; out.append(span); };
+    const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+    async function waitFor(fn, timeout = 30000) { const started = Date.now(); while (Date.now() - started < timeout) { try { const value = fn(); if (value) return value; } catch {} await sleep(120); } throw new Error('timeout waiting for condition'); }
+    function statusOf(doc) { return doc.querySelector('.editor-statusbar .status-app')?.textContent || ''; }
+    function button(doc, title) { return doc.querySelector(`.app-actions button[title="${title}"]`); }
+    function disabled(doc, title) { const item = button(doc, title); if (!item) throw new Error(`toolbar button missing: ${title}`); return item.disabled; }
+    function expectState(doc, expected) {
+      for (const [title, wanted] of Object.entries(expected)) {
+        if (disabled(doc, title) !== wanted) throw new Error(`${title} disabled=${disabled(doc, title)}, expected ${wanted}`);
+      }
+    }
+    function layerNames(doc) { return [...doc.querySelectorAll('.layer-row .layer-main')].map((item) => item.textContent.trim()); }
+    async function run() {
+      const doc = frame.contentDocument;
+      try {
+        await waitFor(() => doc.querySelector('.editor-toolbar') && doc.querySelector('canvas'), 20000);
+        await waitFor(() => statusOf(doc).includes('Storage ready'), 15000);
+        await waitFor(() => button(doc, 'Undo') && button(doc, 'Paste'), 5000);
+        await waitFor(() => disabled(doc, 'Undo') && disabled(doc, 'Copy') && disabled(doc, 'Paste'), 5000);
+        expectState(doc, { Undo: true, Redo: true, Cut: true, Copy: true, Paste: true, Duplicate: true, Delete: true });
+        log('INITIAL TOOLBAR DISABLED OK', 'ok');
+
+        const customer = [...doc.querySelectorAll('.layer-row .layer-main')].find((item) => item.textContent.includes('Customer'));
+        customer.click();
+        await waitFor(() => !disabled(doc, 'Copy') && !disabled(doc, 'Cut') && !disabled(doc, 'Duplicate') && !disabled(doc, 'Delete'), 5000);
+        expectState(doc, { Undo: true, Redo: true, Cut: false, Copy: false, Paste: true, Duplicate: false, Delete: false });
+        log('SELECTION ENABLES COPY/CUT/DUPLICATE/DELETE OK', 'ok');
+
+        button(doc, 'Copy').click();
+        await waitFor(() => !disabled(doc, 'Paste'), 5000);
+        expectState(doc, { Undo: true, Redo: true, Cut: false, Copy: false, Paste: false, Duplicate: false, Delete: false });
+        log('COPY ENABLES PASTE OK', 'ok');
+
+        button(doc, 'Delete').click();
+        await waitFor(() => disabled(doc, 'Delete') && !disabled(doc, 'Undo'), 5000);
+        expectState(doc, { Undo: false, Redo: true, Cut: true, Copy: true, Paste: false, Duplicate: true, Delete: true });
+        if (layerNames(doc).some((name) => name.includes('Customer'))) throw new Error('Customer was not deleted');
+        log('DELETE ENABLES UNDO + DISABLES SELECTION ACTIONS OK', 'ok');
+
+        button(doc, 'Undo').click();
+        await waitFor(() => disabled(doc, 'Undo') && !disabled(doc, 'Redo'), 5000);
+        if (!layerNames(doc).some((name) => name.includes('Customer'))) throw new Error('Undo did not restore Customer');
+        expectState(doc, { Undo: true, Redo: false, Cut: true, Copy: true, Paste: false, Duplicate: true, Delete: true });
+        log('UNDO RESTORES + ENABLES REDO OK', 'ok');
+
+        button(doc, 'Redo').click();
+        await waitFor(() => !disabled(doc, 'Undo') && disabled(doc, 'Redo'), 5000);
+        if (layerNames(doc).some((name) => name.includes('Customer'))) throw new Error('Redo did not re-delete Customer');
+        log('REDO RE-APPLIES + DISABLES REDO OK', 'ok');
+
+        button(doc, 'Undo').click();
+        await waitFor(() => disabled(doc, 'Undo') && !disabled(doc, 'Redo'), 5000);
+        if (!layerNames(doc).some((name) => name.includes('Customer'))) throw new Error('Second undo did not restore Customer');
+
+        button(doc, 'Paste').click();
+        await waitFor(() => !disabled(doc, 'Delete') && !disabled(doc, 'Undo'), 5000);
+        if (!layerNames(doc).some((name) => name.includes('Customer copy'))) throw new Error('Paste did not create Customer copy');
+        expectState(doc, { Undo: false, Redo: true, Cut: false, Copy: false, Paste: false, Duplicate: false, Delete: false });
+        log('PASTE SELECTS COPY + TRUNCATES REDO OK', 'ok');
+
+        button(doc, 'Cut').click();
+        await waitFor(() => disabled(doc, 'Delete') && !disabled(doc, 'Undo'), 5000);
+        if (layerNames(doc).some((name) => name.includes('Customer copy'))) throw new Error('Cut did not remove pasted copy');
+        expectState(doc, { Undo: false, Redo: true, Cut: true, Copy: true, Paste: false, Duplicate: true, Delete: true });
+        log('CUT DISABLES SELECTION ACTIONS + KEEPS PASTE OK', 'ok');
+
+        document.body.dataset.state = 'done';
+        document.title = 'DONE';
+      } catch (error) {
+        log(`ERROR ${error.message}`, 'err');
+        log(`STATUS ${statusOf(doc)}`, 'err');
+        document.body.dataset.state = 'error';
+        document.title = 'ERROR';
+      }
+    }
+    frame.addEventListener('load', run);
+  </script>
+</body>
+</html>

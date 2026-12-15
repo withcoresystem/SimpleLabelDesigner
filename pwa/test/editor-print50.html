@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>SLD editor 50-record print test</title>
+  <style>
+    body { font: 14px/1.5 monospace; padding: 20px; background: #f8fafc; color: #0f172a; }
+    pre { background: #fff; border: 1px solid #dbe3ec; border-radius: 8px; padding: 14px; white-space: pre-wrap; }
+    iframe { width: 1400px; height: 900px; border: 1px solid #94a3b8; }
+    .ok { color: #047857; } .err { color: #b42318; }
+  </style>
+</head>
+<body>
+  <h1>SLD editor 50 records + browser print</h1>
+  <pre id="out">running…</pre>
+  <iframe id="app" src="/" title="SLD Editor"></iframe>
+  <script>
+    const out = document.getElementById('out');
+    const frame = document.getElementById('app');
+    const log = (line, cls = '') => { const span = document.createElement('span'); span.className = cls; span.textContent = line + '\n'; out.append(span); };
+    const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+    async function waitFor(fn, timeout = 30000) { const started = Date.now(); while (Date.now() - started < timeout) { try { const value = fn(); if (value) return value; } catch {} await sleep(150); } throw new Error('timeout waiting for condition'); }
+    function modal(doc, title) { return [...doc.querySelectorAll('.modal')].find((item) => item.querySelector('h2')?.textContent.trim() === title); }
+    function makeCsv() {
+      const lines = ['asset_tag,asset_name,customer,order_no,qty,purchased,next_service,warranty_until,quantity'];
+      for (let index = 1; index <= 50; index += 1) {
+        lines.push(`FA-2026-${String(index).padStart(4, '0')},Machine ${index},CSV-CUSTOMER-${index},ORD-CSV-${index},${index},2022-03-23,2026-12-21,2027-03-23,${index}`);
+      }
+      return lines.join('\n');
+    }
+    frame.addEventListener('load', async () => {
+      const doc = frame.contentDocument;
+      const win = frame.contentWindow;
+      try {
+        await waitFor(() => doc.querySelector('.editor-toolbar') && doc.querySelector('canvas'), 15000);
+        await waitFor(() => (doc.querySelector('.editor-statusbar .status-app')?.textContent || '').includes('Storage ready'), 10000);
+        await waitFor(() => doc.querySelector('.konvajs-content canvas'), 10000);
+        const canvas = doc.querySelector('.konvajs-content canvas');
+        const canvasBefore = canvas.toDataURL();
+        log('EDITOR READY', 'ok');
+        const dataInput = doc.querySelector('input[type="file"][accept*=".csv"]');
+        if (!dataInput) throw new Error('data file input missing');
+        const transfer = new DataTransfer();
+        transfer.items.add(new File([makeCsv()], 'dates50.csv', { type: 'text/csv' }));
+        dataInput.files = transfer.files;
+        dataInput.dispatchEvent(new Event('change', { bubbles: true }));
+        await waitFor(() => (doc.querySelector('.editor-statusbar .status-app')?.textContent || '').includes('Imported 50 record(s)'), 20000);
+        await waitFor(() => canvas.toDataURL() !== canvasBefore, 10000);
+        log('CSV 50 RECORDS IMPORT OK + CANVAS REACTIVITY', 'ok');
+
+        const nav = await waitFor(() => doc.querySelector('.status-record-nav'), 5000);
+        if (!nav.textContent.includes('1/50')) throw new Error(`status record nav wrong: ${nav.textContent}`);
+        nav.querySelector('button[title="Next record"]').click();
+        await waitFor(() => nav.textContent.includes('2/50'), 5000);
+        nav.querySelector('button[title="First record"]').click();
+        await waitFor(() => nav.textContent.includes('1/50'), 5000);
+        log('STATUS RECORD NAV OK 1/50 → 2/50 → 1/50', 'ok');
+
+        [...doc.querySelectorAll('.app-actions button')].find((item) => item.textContent.trim() === 'Preview').click();
+        const preview = await waitFor(() => doc.querySelector('.preview-modal'), 10000);
+        await waitFor(() => preview.querySelector('img')?.naturalWidth > 0, 30000);
+        const chips = preview.querySelector('.preview-data')?.textContent || '';
+        if (!chips.includes('2022-03-23')) throw new Error(`CSV dates not preserved: ${chips}`);
+        if (/\d{5}\.\d+/.test(chips)) throw new Error(`CSV dates still numeric serials: ${chips}`);
+        log('CSV DATE FORMAT OK 2022-03-23', 'ok');
+        [...preview.querySelectorAll('.modal-foot .btn')].find((item) => item.textContent.trim() === 'Close').click();
+        await waitFor(() => !doc.querySelector('.preview-modal'), 5000);
+
+        let printCalls = 0;
+        Object.defineProperty(win, 'print', { configurable: true, value: () => { printCalls += 1; } });
+        [...doc.querySelectorAll('.app-actions button')].find((item) => item.textContent.trim() === 'Print').click();
+        const printModal = await waitFor(() => modal(doc, 'Print'), 10000);
+        [...printModal.querySelectorAll('button')].find((item) => item.textContent.trim().startsWith('Print all')).click();
+        await waitFor(() => printCalls > 0, 180000);
+        const root = doc.getElementById('sld-print-root');
+        const pages = root ? [...root.querySelectorAll('.sld-print-page')] : [];
+        if (pages.length !== 50) throw new Error(`browser print produced ${pages.length} pages for 50 records`);
+        if (pages.some((page) => !page.querySelector('img') && !page.querySelector('svg'))) throw new Error('browser print page has no rendered content');
+        if (pages.some((page) => page.querySelector('img') && !page.querySelector('img')?.naturalWidth)) throw new Error('browser print has unloaded images');
+        if (!pages.every((page) => page.querySelector('svg'))) throw new Error('50-record browser print did not use vector pages');
+        const css = doc.getElementById('sld-print-style')?.textContent || '';
+        if (!css.includes('display: block; width:') || !css.includes('page-break-after: always')) throw new Error('browser print page CSS is not paged');
+        if (!css.includes('overflow: visible !important') || !css.includes('height: auto !important')) throw new Error('browser print CSS does not release app overflow/height');
+        log('BROWSER PRINT ALL 50 PAGES OK vector', 'ok');
+        root?.remove();
+        doc.getElementById('sld-print-style')?.remove();
+        document.body.dataset.state = 'done';
+        document.title = 'DONE';
+      } catch (error) {
+        log(`ERROR ${error.message}`, 'err');
+        log(`STATUS ${doc.querySelector('.editor-statusbar .status-app')?.textContent || '?'}`, 'err');
+        log(`MODALS ${[...doc.querySelectorAll('.modal h2')].map((node) => node.textContent.trim()).join(' | ') || 'none'}`, 'err');
+        log(`PREVIEW ${doc.querySelector('.preview-modal') ? 'open' : 'closed'} ${doc.querySelector('.preview-modal .error-box')?.textContent || ''}`, 'err');
+        document.body.dataset.state = 'error';
+        document.title = 'ERROR';
+      }
+    });
+  </script>
+</body>
+</html>

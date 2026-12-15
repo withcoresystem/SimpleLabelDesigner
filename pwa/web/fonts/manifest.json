@@ -1,0 +1,65 @@
+{
+  "version": 1,
+  "fonts": [
+    {
+      "family": "Noto Sans",
+      "style": "regular",
+      "file": "NotoSans-Regular.ttf",
+      "cjk": false
+    },
+    {
+      "family": "Noto Sans",
+      "style": "bold",
+      "file": "NotoSans-Bold.ttf",
+      "cjk": false
+    },
+    {
+      "family": "Noto Sans",
+      "style": "italic",
+      "file": "NotoSans-Italic.ttf",
+      "cjk": false
+    },
+    {
+      "family": "Noto Sans",
+      "style": "boldItalic",
+      "file": "NotoSans-BoldItalic.ttf",
+      "cjk": false
+    },
+    {
+      "family": "Noto Sans KR",
+      "style": "regular",
+      "file": "NotoSansKR-Regular.otf",
+      "cjk": true
+    },
+    {
+      "family": "Noto Sans KR",
+      "style": "bold",
+      "file": "NotoSansKR-Bold.otf",
+      "cjk": true
+    },
+    {
+      "family": "Liberation Sans",
+      "style": "regular",
+      "file": "LiberationSans-Regular.ttf",
+      "cjk": false
+    },
+    {
+      "family": "Liberation Sans",
+      "style": "bold",
+      "file": "LiberationSans-Bold.ttf",
+      "cjk": false
+    },
+    {
+      "family": "Liberation Sans",
+      "style": "italic",
+      "file": "LiberationSans-Italic.ttf",
+      "cjk": false
+    },
+    {
+      "family": "Liberation Sans",
+      "style": "boldItalic",
+      "file": "LiberationSans-BoldItalic.ttf",
+      "cjk": false
+    }
+  ]
+}

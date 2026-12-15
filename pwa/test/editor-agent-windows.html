@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>SLD Windows agent UI test</title>
+  <style>
+    body { font: 14px/1.5 monospace; padding: 20px; background: #f8fafc; color: #0f172a; }
+    pre { background: #fff; border: 1px solid #dbe3ec; border-radius: 8px; padding: 14px; white-space: pre-wrap; }
+    iframe { width: 1400px; height: 900px; border: 1px solid #94a3b8; }
+    .ok { color: #047857; } .err { color: #b42318; }
+  </style>
+</head>
+<body>
+  <h1>SLD Windows agent PWA test</h1>
+  <pre id="out">running…</pre>
+  <iframe id="app" src="/" title="SLD Editor"></iframe>
+  <script>
+    const out = document.getElementById('out');
+    const frame = document.getElementById('app');
+    const log = (line, cls = '') => { const span = document.createElement('span'); span.className = cls; span.textContent = line + '\n'; out.append(span); };
+    const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+    async function waitFor(fn, timeout = 30000) { const started = Date.now(); while (Date.now() - started < timeout) { try { const value = fn(); if (value) return value; } catch {} await sleep(150); } throw new Error('timeout waiting for condition'); }
+    function modal(doc, title) { return [...doc.querySelectorAll('.modal')].find((item) => item.querySelector('h2')?.textContent.trim() === title); }
+    frame.addEventListener('load', async () => {
+      const doc = frame.contentDocument;
+      try {
+        await waitFor(() => doc.querySelector('.editor-toolbar') && doc.querySelector('canvas'), 15000);
+        await waitFor(() => (doc.querySelector('.editor-statusbar .status-app')?.textContent || '').includes('Storage ready'), 10000);
+        log('EDITOR READY', 'ok');
+        doc.querySelector('button[title="Agent"]').click();
+        const panel = await waitFor(() => modal(doc, 'Agent & printer'), 10000);
+        await waitFor(() => panel.textContent.includes('Agent found'), 10000);
+        const code = panel.querySelector('input[placeholder="Pairing code"]');
+        if (code) {
+          code.value = '123456';
+          code.dispatchEvent(new Event('input', { bubbles: true }));
+          [...panel.querySelectorAll('button')].find((item) => item.textContent.trim() === 'Connect').click();
+          await waitFor(() => panel.textContent.includes('connected'), 10000);
+        }
+        log('WINDOWS AGENT PAIRED', 'ok');
+        await waitFor(() => panel.textContent.includes('Windows label printer') || panel.textContent.includes('Network label printer'), 10000);
+        [...panel.querySelectorAll('button')].find((item) => item.textContent.trim() === 'Printer settings…').click();
+        let settings = await waitFor(() => modal(doc, 'Printer settings'), 10000);
+        const connection = [...settings.querySelectorAll('label.field')].find((item) => item.firstChild?.textContent.trim() === 'Connection')?.querySelector('select');
+        if (!connection) throw new Error('connection select missing');
+        const values = [...connection.options].map((option) => option.value);
+        if (!values.includes('spool') || !values.includes('tcp')) throw new Error(`Windows options missing: ${values.join(',')}`);
+        if (values.includes('usb') || values.includes('file')) throw new Error(`Linux-only options visible on Windows: ${values.join(',')}`);
+        log('WINDOWS CONNECTION OPTIONS OK spool+tcp only', 'ok');
+        [...settings.querySelectorAll('button')].find((item) => item.textContent.trim() === '+ New printer').click();
+        await sleep(200);
+        const field = (label) => { const item = [...settings.querySelectorAll('label.field')].find((node) => node.firstChild?.textContent.trim() === label); return item?.querySelector('input, select') || null; };
+        const name = field('Display name');
+        name.value = 'Windows queue test';
+        name.dispatchEvent(new Event('input', { bubbles: true }));
+        const queue = field('Printer queue name');
+        if (!queue) throw new Error('printer queue name field missing');
+        queue.value = 'Microsoft Print to PDF';
+        queue.dispatchEvent(new Event('input', { bubbles: true }));
+        [...settings.querySelectorAll('button')].find((item) => item.textContent.trim() === 'Save').click();
+        await waitFor(() => settings.textContent.includes('Saved Windows queue test'), 10000);
+        [...settings.querySelectorAll('button')].find((item) => item.textContent.trim() === 'Test connection').click();
+        await waitFor(() => settings.textContent.includes('Connection OK'), 10000);
+        log('WINDOWS QUEUE TEST OK Microsoft Print to PDF', 'ok');
+        doc.defaultView.confirm = () => true;
+        [...settings.querySelectorAll('button')].find((item) => item.textContent.trim() === 'Delete').click();
+        await waitFor(() => !settings.textContent.includes('Windows queue test'), 10000);
+        log('WINDOWS QUEUE DELETE OK', 'ok');
+        document.body.dataset.state = 'done';
+        document.title = 'DONE';
+      } catch (error) {
+        log(`ERROR ${error.message}`, 'err');
+        document.body.dataset.state = 'error';
+        document.title = 'ERROR';
+      }
+    });
+  </script>
+</body>
+</html>

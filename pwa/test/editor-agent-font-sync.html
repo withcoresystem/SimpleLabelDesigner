@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>SLD editor agent custom font sync test</title>
+  <style>
+    body { font: 14px/1.5 monospace; padding: 20px; background: #f8fafc; color: #0f172a; }
+    pre { background: #fff; border: 1px solid #dbe3ec; border-radius: 8px; padding: 14px; white-space: pre-wrap; }
+    iframe { width: 1400px; height: 900px; border: 1px solid #94a3b8; }
+    .ok { color: #047857; } .err { color: #b42318; }
+  </style>
+</head>
+<body>
+  <h1>SLD editor custom font sync to agent</h1>
+  <pre id="out">running…</pre>
+  <iframe id="app" src="/" title="SLD Editor"></iframe>
+  <script>
+    const out = document.getElementById('out');
+    const frame = document.getElementById('app');
+    const log = (line, cls = '') => { const span = document.createElement('span'); span.className = cls; span.textContent = line + '\n'; out.append(span); };
+    const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+    async function waitFor(fn, timeout = 30000) { const started = Date.now(); while (Date.now() - started < timeout) { try { const value = fn(); if (value) return value; } catch {} await sleep(120); } throw new Error('timeout waiting for condition'); }
+    function action(doc, text) { return [...doc.querySelectorAll('.app-actions button')].find((item) => item.textContent.trim() === text); }
+    function modal(doc, title) { return [...doc.querySelectorAll('.modal')].find((item) => item.querySelector('h2')?.textContent.trim() === title); }
+    function statusOf(doc) { return doc.querySelector('.editor-statusbar .status-app')?.textContent || ''; }
+    async function run() {
+      const doc = frame.contentDocument;
+      const win = frame.contentWindow;
+      try {
+        await waitFor(() => doc.querySelector('.editor-toolbar') && doc.querySelector('canvas'), 20000);
+        await waitFor(() => statusOf(doc).includes('Storage ready'), 15000);
+
+        doc.querySelector('.icon-action[title="Setup"]').click();
+        const settings = await waitFor(() => modal(doc, 'Template setup'), 5000);
+        const bytes = await fetch('/test/fixtures/OpenSans-Semibold.ttf').then((response) => response.arrayBuffer());
+        const input = settings.querySelector('input[type="file"][accept*=".ttf"]');
+        const transfer = new win.DataTransfer();
+        transfer.items.add(new win.File([bytes], 'OpenSans-Semibold.ttf', { type: 'font/ttf' }));
+        input.files = transfer.files;
+        input.dispatchEvent(new win.Event('change', { bubbles: true }));
+        const row = await waitFor(() => settings.querySelector('.custom-font-row'), 20000);
+        const family = row.querySelector('.mono')?.textContent.trim() || '';
+        [...settings.querySelectorAll('.modal-foot .btn')].find((item) => item.textContent.trim() === 'Done').click();
+        await waitFor(() => !modal(doc, 'Template setup'), 5000);
+        log(`CUSTOM FONT READY ${family}`, 'ok');
+
+        const customerLayer = [...doc.querySelectorAll('.layer-row .layer-main')].find((item) => item.textContent.includes('Customer'));
+        customerLayer.click();
+        await sleep(300);
+        const fontControl = await waitFor(() => doc.querySelector('.context-text select[title="Font family"]'), 5000);
+        fontControl.value = family;
+        fontControl.dispatchEvent(new win.Event('change', { bubbles: true }));
+        await sleep(300);
+        log('CUSTOM FONT APPLIED TO OBJECT OK', 'ok');
+
+        const calls = [];
+        const originalFetch = win.fetch.bind(win);
+        win.fetch = (resource, init) => {
+          const url = typeof resource === 'string' ? resource : resource.url;
+          calls.push({ url, method: init?.method || 'GET', body: init?.body || '' });
+          return originalFetch(resource, init);
+        };
+        action(doc, 'Print').click();
+        const printModal = await waitFor(() => modal(doc, 'Print'), 10000);
+        log('PRINT MODAL OPEN OK', 'ok');
+        await waitFor(() => printModal.textContent.includes('Agent found'), 20000);
+        log('AGENT FOUND OK', 'ok');
+        const codeInput = printModal.querySelector('input[placeholder="Pairing code"]');
+        if (codeInput) {
+          codeInput.value = '123456';
+          codeInput.dispatchEvent(new win.Event('input', { bubbles: true }));
+          [...printModal.querySelectorAll('button')].find((item) => item.textContent.trim() === 'Pair agent').click();
+          await waitFor(() => printModal.textContent.includes('connected'), 10000);
+        }
+        await waitFor(() => printModal.querySelectorAll('select option').length > 0, 20000);
+        log('PRINTER READY OK', 'ok');
+        [...printModal.querySelectorAll('button')].find((item) => item.textContent.trim() === 'Agent print current').click();
+        await waitFor(() => printModal.textContent.includes('Printed') || printModal.textContent.includes('Print failed'), 30000);
+        const fontCallIndex = calls.findIndex((call) => call.url.endsWith('/v1/fonts'));
+        const printCallIndex = calls.findIndex((call) => call.url.endsWith('/v1/print'));
+        if (fontCallIndex < 0) throw new Error(`agent font sync request missing: ${calls.map((c) => c.url).join(', ')}`);
+        if (printCallIndex < 0 || fontCallIndex > printCallIndex) throw new Error('fonts were not synced before print');
+        if (!String(calls[fontCallIndex].body).includes(family)) throw new Error('font sync payload missing custom family');
+        if (!String(calls[fontCallIndex].body).includes('"style":"regular"') && !String(calls[fontCallIndex].body).includes('"style": "regular"')) throw new Error('font sync payload missing style');
+        if (printModal.textContent.includes('Print failed') && !printModal.textContent.includes('connect 127.0.0.1:9100')) {
+          throw new Error('agent print failed before printer connection: ' + [...printModal.querySelectorAll('.hint')].map((item) => item.textContent).join(' | '));
+        }
+        const printHint = [...printModal.querySelectorAll('.hint')].map((item) => item.textContent).find((text) => text.includes('Printed')) || '';
+        if (printHint) log(`AGENT FONT SYNC + PRINT OK ${printHint}`, 'ok');
+        else log('AGENT FONT SYNC OK; PRINT REQUEST SENT (test printer 127.0.0.1:9100 offline)', 'ok');
+
+        document.body.dataset.state = 'done';
+        document.title = 'DONE';
+      } catch (error) {
+        log(`ERROR ${error.message}`, 'err');
+        log(`STATUS ${statusOf(doc)}`, 'err');
+        document.body.dataset.state = 'error';
+        document.title = 'ERROR';
+      }
+    }
+    frame.addEventListener('load', run);
+  </script>
+</body>
+</html>

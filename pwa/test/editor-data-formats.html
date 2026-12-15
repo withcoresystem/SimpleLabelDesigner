@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>SLD editor data format UI test</title>
+  <style>
+    body { font: 14px/1.5 monospace; padding: 20px; background: #f8fafc; color: #0f172a; }
+    pre { background: #fff; border: 1px solid #dbe3ec; border-radius: 8px; padding: 14px; white-space: pre-wrap; }
+    iframe { width: 1400px; height: 900px; border: 1px solid #94a3b8; }
+    .ok { color: #047857; } .err { color: #b42318; }
+  </style>
+</head>
+<body>
+  <h1>SLD editor per-column data formats</h1>
+  <pre id="out">running…</pre>
+  <iframe id="app" src="/" title="SLD Editor"></iframe>
+  <script>
+    const out = document.getElementById('out');
+    const frame = document.getElementById('app');
+    const log = (line, cls = '') => { const span = document.createElement('span'); span.className = cls; span.textContent = line + '\n'; out.append(span); };
+    const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+    async function waitFor(fn, timeout = 30000) { const started = Date.now(); while (Date.now() - started < timeout) { try { const value = fn(); if (value) return value; } catch {} await sleep(120); } throw new Error('timeout waiting for condition'); }
+    function action(doc, text) { return [...doc.querySelectorAll('.app-actions button')].find((item) => item.textContent.trim() === text); }
+    function modal(doc, title) { return [...doc.querySelectorAll('.modal')].find((item) => item.querySelector('h2')?.textContent.trim() === title); }
+    function fieldByLabel(scope, label) { return [...scope.querySelectorAll('label.field')].find((item) => item.firstChild && item.firstChild.textContent.trim() === label); }
+    function statusOf(doc) { return doc.querySelector('.editor-statusbar .status-app')?.textContent || ''; }
+    function setValue(control, value, type = 'change') {
+      control.value = value;
+      control.dispatchEvent(new Event(type, { bubbles: true }));
+    }
+    function formatRow(scope, column) {
+      return [...scope.querySelectorAll('.data-format-row')].find((row) => row.querySelector('.data-format-name')?.textContent.trim() === column);
+    }
+    function miniInput(row, label) {
+      return [...row.querySelectorAll('label.mini-field')].find((item) => item.firstChild && item.firstChild.textContent.trim() === label)?.querySelector('input, select');
+    }
+    async function pair(doc) {
+      action(doc, 'Print').click();
+      const printModal = await waitFor(() => modal(doc, 'Print'), 10000);
+      await waitFor(() => printModal.textContent.includes('Agent found'), 10000);
+      const codeInput = printModal.querySelector('input[placeholder="Pairing code"]');
+      if (codeInput) {
+        codeInput.value = '123456';
+        codeInput.dispatchEvent(new Event('input', { bubbles: true }));
+        [...printModal.querySelectorAll('button')].find((item) => item.textContent.trim() === 'Pair agent').click();
+        await waitFor(() => printModal.textContent.includes('connected'), 10000);
+      }
+      printModal.querySelector('.modal-head .icon-btn').click();
+      await waitFor(() => !modal(doc, 'Print'), 5000);
+    }
+    async function run() {
+      const doc = frame.contentDocument;
+      const win = frame.contentWindow;
+      try {
+        await waitFor(() => doc.querySelector('.editor-toolbar') && doc.querySelector('canvas'), 20000);
+        await waitFor(() => statusOf(doc).includes('Storage ready'), 15000);
+        await pair(doc);
+        log('AGENT PAIRED', 'ok');
+
+        action(doc, 'Data').click();
+        const dataModal = await waitFor(() => modal(doc, 'Data'), 5000);
+        await waitFor(() => dataModal.querySelector('fieldset.agent-fieldset:not([disabled])'), 5000);
+        [...dataModal.querySelectorAll('button')].find((button) => button.textContent.includes('Load via agent')).click();
+        await waitFor(() => dataModal.textContent.includes('Loaded 3 dynamic record(s) via agent'), 30000);
+        log('DYNAMIC RAW LOAD OK 3 records', 'ok');
+
+        [...dataModal.querySelectorAll('button')].find((button) => button.textContent.trim() === 'Column format').click();
+        const formatModal = await waitFor(() => modal(doc, 'Column format'), 5000);
+        const customerRow = await waitFor(() => formatRow(formatModal, 'customer'), 5000);
+        const qtyRow = await waitFor(() => formatRow(formatModal, 'qty'), 5000);
+        if (miniInput(customerRow, 'Type').value !== 'string') throw new Error('customer type control missing');
+        if (miniInput(qtyRow, 'Type').value !== 'string') throw new Error('qty should start as unformatted text');
+        setValue(miniInput(customerRow, 'Case'), 'lower');
+        setValue(miniInput(customerRow, 'Prefix'), 'x-', 'input');
+        setValue(miniInput(qtyRow, 'Type'), 'number');
+        await waitFor(() => {
+          const row = formatRow(formatModal, 'qty');
+          return row && miniInput(row, 'Decimals') && miniInput(row, 'Suffix');
+        }, 5000);
+        const qtyRow2 = formatRow(formatModal, 'qty');
+        setValue(miniInput(qtyRow2, 'Decimals'), '0', 'input');
+        setValue(miniInput(qtyRow2, 'Suffix'), ' units', 'input');
+        await waitFor(() => {
+          const text = formatModal.querySelector('.data-format-advanced textarea')?.value || '';
+          return text.includes('"case": "lower"') && text.includes('"prefix": "x-"') && text.includes('"suffix": " units"');
+        }, 5000);
+        log('COLUMN FORMAT DIALOG UPDATES JSON OK', 'ok');
+        [...formatModal.querySelectorAll('.modal-foot button')].find((button) => button.textContent.trim() === 'Apply').click();
+        await waitFor(() => !modal(doc, 'Column format'), 20000);
+        await waitFor(() => (dataModal.querySelector('.data-record-preview')?.textContent || '').includes('x-alpha'), 5000);
+        const chips = dataModal.querySelector('.data-record-preview')?.textContent || '';
+        if (!chips.includes('x-alpha') || !chips.includes('12 units')) throw new Error(`formatted data missing: ${chips}`);
+        log('COLUMN FORMAT APPLIED LOCALLY OK x-alpha / 12 units', 'ok');
+
+        document.body.dataset.state = 'done';
+        document.title = 'DONE';
+      } catch (error) {
+        log(`ERROR ${error.message}`, 'err');
+        log(`STATUS ${statusOf(doc)}`, 'err');
+        document.body.dataset.state = 'error';
+        document.title = 'ERROR';
+      }
+    }
+    frame.addEventListener('load', run);
+  </script>
+</body>
+</html>

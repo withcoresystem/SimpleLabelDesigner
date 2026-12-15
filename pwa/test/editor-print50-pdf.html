@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>SLD editor 50-record PDF pagination</title>
+  <style>
+    body { font: 14px/1.5 monospace; padding: 20px; background: #f8fafc; color: #0f172a; }
+    pre { background: #fff; border: 1px solid #dbe3ec; border-radius: 8px; padding: 14px; white-space: pre-wrap; }
+    iframe { width: 1200px; height: 800px; border: 1px solid #94a3b8; }
+    .ok { color: #047857; } .err { color: #b42318; }
+  </style>
+</head>
+<body>
+  <h1>SLD editor 50 records → print CSS → PDF</h1>
+  <pre id="out">running…</pre>
+  <iframe id="app" src="/" title="SLD Editor"></iframe>
+  <script>
+    const out = document.getElementById('out');
+    const frame = document.getElementById('app');
+    const log = (line, cls = '') => { const span = document.createElement('span'); span.className = cls; span.textContent = line + '\n'; out.append(span); };
+    const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+    async function waitFor(fn, timeout = 30000) { const started = Date.now(); while (Date.now() - started < timeout) { try { const value = fn(); if (value) return value; } catch {} await sleep(120); } throw new Error('timeout waiting for condition'); }
+    function modal(doc, title) { return [...doc.querySelectorAll('.modal')].find((item) => item.querySelector('h2')?.textContent.trim() === title); }
+    function makeCsv() {
+      const lines = ['asset_tag,asset_name,customer,order_no,qty,purchased,next_service,warranty_until,quantity'];
+      for (let index = 1; index <= 50; index += 1) {
+        lines.push(`FA-2026-${String(index).padStart(4, '0')},Machine ${index},CSV-CUSTOMER-${index},ORD-CSV-${index},${index},2022-03-23,2026-12-21,2027-03-23,${index}`);
+      }
+      return lines.join('\n');
+    }
+    frame.addEventListener('load', async () => {
+      const doc = frame.contentDocument;
+      const win = frame.contentWindow;
+      try {
+        await waitFor(() => doc.querySelector('.editor-toolbar') && doc.querySelector('canvas'), 20000);
+        await waitFor(() => (doc.querySelector('.editor-statusbar .status-app')?.textContent || '').includes('Storage ready'), 15000);
+        const dataInput = doc.querySelector('input[type="file"][accept*=".csv"]');
+        const transfer = new DataTransfer();
+        transfer.items.add(new File([makeCsv()], 'dates50.csv', { type: 'text/csv' }));
+        dataInput.files = transfer.files;
+        dataInput.dispatchEvent(new Event('change', { bubbles: true }));
+        await waitFor(() => (doc.querySelector('.editor-statusbar .status-app')?.textContent || '').includes('Imported 50 record(s)'), 20000);
+        log('CSV 50 RECORDS IMPORT OK', 'ok');
+
+        Object.defineProperty(win, 'print', { configurable: true, value: () => {} });
+        [...doc.querySelectorAll('.app-actions button')].find((item) => item.textContent.trim() === 'Print').click();
+        const printModal = await waitFor(() => modal(doc, 'Print'), 10000);
+        [...printModal.querySelectorAll('button')].find((item) => item.textContent.trim().startsWith('Print all')).click();
+        await waitFor(() => (doc.querySelector('.editor-statusbar .status-app')?.textContent || '').includes('Browser print: 50 records'), 180000);
+
+        const styleText = doc.getElementById('sld-print-style')?.textContent;
+        const rootHtml = doc.getElementById('sld-print-root')?.outerHTML;
+        if (!styleText || !rootHtml) throw new Error('browser print root/style missing');
+        const style = document.createElement('style');
+        style.id = 'sld-print-style';
+        style.textContent = styleText;
+        document.head.append(style);
+        document.body.insertAdjacentHTML('beforeend', rootHtml);
+        const pages = document.querySelectorAll('#sld-print-root .sld-print-page');
+        if (pages.length !== 50) throw new Error(`print pages: ${pages.length}`);
+        if (![...pages].every((page) => page.querySelector('svg'))) throw new Error('print pages are not vector');
+        log('PRINT ROOT 50 VECTOR PAGES OK', 'ok');
+        document.body.dataset.printReady = '1';
+        document.title = 'PRINT READY';
+      } catch (error) {
+        log(`ERROR ${error.message}`, 'err');
+        log(`STATUS ${doc.querySelector('.editor-statusbar .status-app')?.textContent || '?'}`, 'err');
+        document.body.dataset.state = 'error';
+        document.title = 'ERROR';
+      }
+    });
+  </script>
+</body>
+</html>

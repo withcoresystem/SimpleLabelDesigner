@@ -1,0 +1,140 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>SLD editor SQL Server dynamic data test</title>
+    <style>
+      body { font: 14px/1.5 monospace; padding: 24px; background: #f8fafc; color: #0f172a; }
+      pre { background: #fff; border: 1px solid #dbe3ec; border-radius: 8px; padding: 16px; white-space: pre-wrap; }
+      iframe { width: 1400px; height: 1000px; border: 1px solid #94a3b8; border-radius: 8px; }
+      .ok { color: #047857; }
+      .err { color: #b42318; }
+    </style>
+  </head>
+  <body>
+    <h1>SLD editor SQL Server dynamic data via agent</h1>
+    <pre id="out">running…</pre>
+    <iframe id="app" src="/" title="SLD Editor"></iframe>
+    <script>
+      const out = document.getElementById("out");
+      const frame = document.getElementById("app");
+      function log(line, cls = "") {
+        const span = document.createElement("span");
+        span.className = cls;
+        span.textContent = line + "\n";
+        out.append(span);
+      }
+      function sleep(ms) { return new Promise((resolve) => setTimeout(resolve, ms)); }
+      async function waitFor(fn, timeout = 30000) {
+        const started = Date.now();
+        while (Date.now() - started < timeout) {
+          try { const value = fn(); if (value) return value; } catch {}
+          await sleep(150);
+        }
+        throw new Error("timeout waiting for condition");
+      }
+      function action(doc, text) {
+        return [...doc.querySelectorAll(".app-actions button")].find((item) => item.textContent.trim() === text);
+      }
+      function modal(doc, title) {
+        return [...doc.querySelectorAll(".modal")].find((item) => item.querySelector("h2")?.textContent.trim() === title);
+      }
+      function closeModal(doc, title) {
+        modal(doc, title)?.querySelector(".modal-head .icon-btn")?.click();
+      }
+      function fieldControl(root, label) {
+        const field = [...root.querySelectorAll("label.field")].find((item) => item.firstChild && item.firstChild.textContent.trim() === label);
+        return field?.querySelector("input, select, textarea") || null;
+      }
+      function setField(root, label, value) {
+        const control = fieldControl(root, label);
+        if (!control) throw new Error(`field not found: ${label}`);
+        control.value = value;
+        control.dispatchEvent(new Event("input", { bubbles: true }));
+        control.dispatchEvent(new Event("change", { bubbles: true }));
+      }
+      frame.addEventListener("load", async () => {
+        const doc = frame.contentDocument;
+        try {
+          await waitFor(() => doc.querySelector(".app-toolbar") && doc.querySelector("canvas"), 15000);
+          await waitFor(() => (doc.querySelector(".editor-statusbar .status-app")?.textContent || "").includes("Storage ready"), 10000);
+          log("EDITOR READY", "ok");
+
+          action(doc, "Print").click();
+          await waitFor(() => modal(doc, "Print"), 10000);
+          const printModal = modal(doc, "Print");
+          await waitFor(() => printModal.textContent.includes("Agent found"), 10000);
+          const codeInput = printModal.querySelector('input[placeholder="Pairing code"]');
+          if (codeInput) {
+            codeInput.value = "123456";
+            codeInput.dispatchEvent(new Event("input", { bubbles: true }));
+            [...printModal.querySelectorAll("button")].find((item) => item.textContent.trim() === "Pair agent").click();
+            await waitFor(() => printModal.textContent.includes("connected"), 10000);
+          }
+          log("AGENT PAIRED", "ok");
+          closeModal(doc, "Print");
+
+          action(doc, "Data").click();
+          await waitFor(() => modal(doc, "Data"), 10000);
+          const dataModal = modal(doc, "Data");
+          const source = fieldControl(dataModal, "Source");
+          source.value = "sqlserver";
+          source.dispatchEvent(new Event("change", { bubbles: true }));
+          await sleep(400);
+          setField(dataModal, "Server", "192.168.80.162:1433");
+          setField(dataModal, "Database", "SLD_Demo");
+          setField(dataModal, "User", "sld_reader");
+          setField(dataModal, "Password", "SldReader!2026");
+          [...dataModal.querySelectorAll("button")].find((item) => item.textContent.includes("Load via agent")).click();
+          await waitFor(() => dataModal.textContent.includes("Loaded 5 dynamic record(s)"), 30000);
+          log("SQLSERVER DYNAMIC + FORMATS OK 5 records", "ok");
+          closeModal(doc, "Data");
+
+          action(doc, "Preview").click();
+          const preview = await waitFor(() => doc.querySelector(".preview-modal"), 10000);
+          await waitFor(() => preview.querySelector("img")?.naturalWidth > 0, 30000);
+          if (!preview.textContent.includes("Record 1 / 5")) throw new Error("SQL Server preview record count missing");
+          preview.querySelector('button[title="Next record"]').click();
+          await waitFor(() => preview.textContent.includes("Record 2 / 5"), 10000);
+          await waitFor(() => preview.querySelector("img")?.naturalWidth > 0 && !preview.querySelector(".preview-updating"), 30000);
+          log("SQLSERVER PREVIEW OK 5 records + navigation", "ok");
+          [...preview.querySelectorAll(".modal-foot .btn")].find((item) => item.textContent.trim() === "Close").click();
+          await waitFor(() => !doc.querySelector(".preview-modal"), 5000);
+
+          action(doc, "Export").click();
+          await waitFor(() => modal(doc, "Export"), 10000);
+          const exportScope = modal(doc, "Export").querySelector("select");
+          exportScope.value = "all";
+          exportScope.dispatchEvent(new Event("change", { bubbles: true }));
+          [...modal(doc, "Export").querySelectorAll("button")].find((item) => item.textContent.trim() === "Export").click();
+          await waitFor(() => !modal(doc, "Export"), 90000);
+          const exportStatus = doc.querySelector(".editor-statusbar .status-app")?.textContent || "";
+          if (!exportStatus.includes("Exported 5 record(s)")) throw new Error(`export status mismatch: ${exportStatus}`);
+          log("SQLSERVER BATCH EXPORT OK 5 records", "ok");
+
+          let browserPrintCalls = 0;
+          Object.defineProperty(doc.defaultView, "print", { configurable: true, value: () => { browserPrintCalls += 1; } });
+          action(doc, "Print").click();
+          const printDialog = await waitFor(() => modal(doc, "Print"), 10000);
+          [...printDialog.querySelectorAll("button")].find((item) => item.textContent.trim().startsWith("Print all")).click();
+          await waitFor(() => browserPrintCalls > 0, 30000);
+          const printRoot = doc.getElementById("sld-print-root");
+          const printPages = printRoot ? [...printRoot.querySelectorAll(".sld-print-page")] : [];
+          if (printPages.length !== 5) throw new Error(`browser print all produced ${printPages.length} page(s) for 5 records`);
+          if (printPages.some((page) => !page.querySelector("img")?.naturalWidth)) throw new Error("browser print all has unloaded images");
+          log("SQLSERVER BROWSER PRINT ALL OK 5 pages", "ok");
+          printRoot?.remove();
+          doc.getElementById("sld-print-style")?.remove();
+
+          document.body.dataset.state = "done";
+          document.title = "DONE";
+        } catch (error) {
+          log(`ERROR ${error.message}`, "err");
+          log(`STATUS ${doc.querySelector(".editor-statusbar .status-app")?.textContent || "?"}`, "err");
+          document.body.dataset.state = "error";
+          document.title = "ERROR";
+        }
+      });
+    </script>
+  </body>
+</html>

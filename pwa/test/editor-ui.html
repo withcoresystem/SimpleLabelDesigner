@@ -1,0 +1,361 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>SLD editor UI smoke test</title>
+    <style>
+      body { font: 14px/1.5 monospace; padding: 24px; background: #f8fafc; color: #0f172a; }
+      pre { background: #fff; border: 1px solid #dbe3ec; border-radius: 8px; padding: 16px; white-space: pre-wrap; }
+      iframe { width: 1400px; height: 900px; border: 1px solid #94a3b8; border-radius: 8px; }
+      .ok { color: #047857; }
+      .err { color: #b42318; }
+    </style>
+  </head>
+  <body>
+    <h1>SLD editor UI smoke test</h1>
+    <pre id="out">running…</pre>
+    <iframe id="app" src="/" title="SLD Editor"></iframe>
+    <script>
+      const out = document.getElementById("out");
+      const frame = document.getElementById("app");
+      function log(line, cls = "") {
+        const span = document.createElement("span");
+        span.className = cls;
+        span.textContent = line + "\n";
+        out.append(span);
+      }
+      function sleep(ms) { return new Promise((resolve) => setTimeout(resolve, ms)); }
+      async function waitFor(fn, timeout = 30000) {
+        const started = Date.now();
+        while (Date.now() - started < timeout) {
+          try { const value = fn(); if (value) return value; } catch {}
+          await sleep(150);
+        }
+        throw new Error("timeout waiting for condition");
+      }
+      function action(doc, text) {
+        return [...doc.querySelectorAll(".app-actions button")].find((item) => item.textContent.trim() === text);
+      }
+      function modal(doc, title) {
+        return [...doc.querySelectorAll(".modal")].find((item) => item.querySelector("h2")?.textContent.trim() === title);
+      }
+      frame.addEventListener("load", async () => {
+        const doc = frame.contentDocument;
+        try {
+          await waitFor(() => doc.querySelector(".app-toolbar") && doc.querySelector("canvas"), 15000);
+          await waitFor(() => (doc.querySelector(".editor-statusbar .status-app")?.textContent || "").includes("Storage ready"), 10000);
+          log("EDITOR READY", "ok");
+
+          const docFields = [...doc.querySelectorAll(".right-doc-settings .field")];
+          const presetSelect = docFields.find((item) => item.querySelector("span")?.textContent.trim() === "Size preset").querySelector("select");
+          const orientationSelect = docFields.find((item) => item.querySelector("span")?.textContent.trim() === "Orientation").querySelector("select");
+          const sizeInput = (label) => [...doc.querySelectorAll(".right-doc-settings .doc-grid .field")].find((item) => item.querySelector("span")?.textContent.includes(label)).querySelector("input");
+          const readSize = () => [Number(sizeInput("Width").value), Number(sizeInput("Height").value)];
+          const setPreset = (id) => { presetSelect.value = id; presetSelect.dispatchEvent(new Event("change", { bubbles: true })); };
+          const setOrientation = (value) => { orientationSelect.value = value; orientationSelect.dispatchEvent(new Event("change", { bubbles: true })); };
+          const closeTo = (a, b) => Math.abs(a - b) < 0.2;
+          setOrientation("landscape"); await sleep(300);
+          setPreset("a6"); await sleep(400);
+          let [sizeW, sizeH] = readSize();
+          if (!closeTo(sizeW, 148) || !closeTo(sizeH, 105) || orientationSelect.value !== "landscape") throw new Error(`A6 landscape mismatch: ${sizeW}x${sizeH} ${orientationSelect.value}`);
+          setOrientation("portrait"); await sleep(400);
+          [sizeW, sizeH] = readSize();
+          if (!closeTo(sizeW, 105) || !closeTo(sizeH, 148) || orientationSelect.value !== "portrait") throw new Error(`A6 portrait mismatch: ${sizeW}x${sizeH} ${orientationSelect.value}`);
+          setPreset("6x3"); await sleep(400);
+          [sizeW, sizeH] = readSize();
+          if (!closeTo(sizeW, 76.2) || !closeTo(sizeH, 152.4) || orientationSelect.value !== "portrait") throw new Error(`6x3 portrait mismatch: ${sizeW}x${sizeH} ${orientationSelect.value}`);
+          setOrientation("landscape"); await sleep(400);
+          [sizeW, sizeH] = readSize();
+          if (!closeTo(sizeW, 152.4) || !closeTo(sizeH, 76.2) || orientationSelect.value !== "landscape") throw new Error(`6x3 landscape mismatch: ${sizeW}x${sizeH} ${orientationSelect.value}`);
+          sizeInput("Width").value = "150"; sizeInput("Width").dispatchEvent(new Event("change", { bubbles: true })); await sleep(250);
+          sizeInput("Height").value = "100"; sizeInput("Height").dispatchEvent(new Event("change", { bubbles: true })); await sleep(250);
+          log("SIZE PRESET ORIENTATION OK", "ok");
+
+          const dpiField = docFields.find((item) => item.querySelector("span")?.textContent.trim() === "DPI");
+          const dpiSelect = dpiField.querySelector("select");
+          if (![...dpiSelect.options].some((option) => option.value === "custom")) throw new Error("custom DPI option missing");
+          dpiSelect.value = "custom";
+          dpiSelect.dispatchEvent(new Event("change", { bubbles: true }));
+          await sleep(250);
+          const customDpiField = [...doc.querySelectorAll(".right-doc-settings .field")].find((item) => item.querySelector("span")?.textContent.includes("Custom DPI"));
+          const customDpiInput = customDpiField?.querySelector("input");
+          if (!customDpiInput) throw new Error("custom DPI input missing");
+          customDpiInput.value = "450";
+          customDpiInput.dispatchEvent(new Event("change", { bubbles: true }));
+          await sleep(300);
+          if (customDpiInput.value !== "450") throw new Error("custom DPI not applied");
+          log("CUSTOM DPI OK 450", "ok");
+          dpiSelect.value = "203";
+          dpiSelect.dispatchEvent(new Event("change", { bubbles: true }));
+          await sleep(250);
+
+          doc.querySelector('button[title="Hide objects panel"]').click();
+          await sleep(250);
+          if (!doc.querySelector(".editor-main.no-left")) throw new Error("left panel toggle failed");
+          doc.querySelector('button[title="Show objects panel"]').click();
+          await sleep(250);
+          if (doc.querySelector(".editor-main.no-left")) throw new Error("left panel did not return");
+          doc.querySelector('button[title="Hide properties panel"]').click();
+          await sleep(250);
+          if (!doc.querySelector(".editor-main.no-right")) throw new Error("right panel toggle failed");
+          doc.querySelector('button[title="Show properties panel"]').click();
+          await sleep(250);
+          log("PANEL TOGGLES OK", "ok");
+
+          doc.querySelector('button[title="Setup"]').click();
+          const setupModal = await waitFor(() => [...doc.querySelectorAll(".modal")].find((item) => item.querySelector("h2")?.textContent.trim() === "Template setup"), 10000);
+          const setupLabels = [...setupModal.querySelectorAll("label.field span")].map((item) => item.textContent.trim());
+          if (setupLabels.some((label) => ["Author", "Company", "Department", "Notes", "Revision label"].includes(label))) throw new Error(`unused setup fields still visible: ${setupLabels.join(", ")}`);
+          if (setupModal.textContent.includes("Advanced media layout")) throw new Error("advanced media layout should be removed");
+          if (setupLabels.some((label) => ["Media width (mm)", "Media height (mm)", "Cells across × down", "Gap X / Y (mm)"].includes(label))) throw new Error("sheet layout fields should be removed");
+          if (!setupModal.textContent.includes("Load system fonts")) throw new Error("system font loader missing");
+          setupModal.querySelector(".modal-head .icon-btn").click();
+          await waitFor(() => ![...doc.querySelectorAll(".modal")].some((item) => item.querySelector("h2")?.textContent.trim() === "Template setup"), 5000);
+          log("TEMPLATE SETUP CLEAN OK", "ok");
+
+          doc.querySelector('button[title="About"]').click();
+          const aboutModal = await waitFor(() => [...doc.querySelectorAll(".modal")].find((item) => item.querySelector("h2")?.textContent.includes("Web Edition")), 10000);
+          if (!aboutModal.textContent.includes("Version 1.2.0") || !aboutModal.textContent.includes("CORESYSTEM VN") || !aboutModal.textContent.includes("support@coresystem.vn")) throw new Error("about information incomplete");
+          log("ABOUT OK v1.2.0", "ok");
+          [...aboutModal.querySelectorAll(".modal-foot .btn")].find((item) => item.textContent.trim() === "Close").click();
+          await waitFor(() => ![...doc.querySelectorAll(".modal")].some((item) => item.querySelector("h2")?.textContent.includes("Web Edition")), 5000);
+
+          doc.querySelector('button[title="Help"]').click();
+          const helpModal = await waitFor(() => [...doc.querySelectorAll(".modal")].find((item) => item.querySelector("h2")?.textContent.trim() === "Designer help"), 10000);
+          const desktopLink = helpModal.querySelector('a[href="https://github.com/withcoresystem/SimpleLabelDesigner/releases"]');
+          if (!desktopLink || desktopLink.getAttribute("target") !== "_blank") throw new Error("desktop download link missing or not new-tab");
+          if (!helpModal.textContent.includes("Static data & binding")) throw new Error("help static data section missing");
+          if (!helpModal.textContent.includes("Bind") || !helpModal.textContent.includes("Token")) throw new Error("help binding guidance missing");
+          if (!helpModal.textContent.includes("Serial numbering & Code generator")) throw new Error("help serial/code section missing");
+          if (!helpModal.textContent.includes("Serial is just a per-record counter") || !helpModal.textContent.includes("{{check}}")) throw new Error("help serial/code guidance missing");
+          log("HELP DESKTOP LINK + STATIC DATA GUIDE OK", "ok");
+          [...helpModal.querySelectorAll(".modal-foot .btn")].find((item) => item.textContent.trim() === "Close").click();
+          await waitFor(() => ![...doc.querySelectorAll(".modal")].some((item) => item.querySelector("h2")?.textContent.trim() === "Designer help"), 5000);
+
+          frame.contentWindow.dispatchEvent(new frame.contentWindow.CustomEvent("sld:update-ready", { detail: { worker: null } }));
+          const updateBanner = await waitFor(() => doc.querySelector(".update-banner"), 5000);
+          if (!updateBanner.textContent.includes("New version available")) throw new Error("update banner text missing");
+          [...updateBanner.querySelectorAll("button")].find((item) => item.title === "Later").click();
+          await waitFor(() => !doc.querySelector(".update-banner"), 5000);
+          log("UPDATE BANNER OK", "ok");
+
+          const customerLayer = [...doc.querySelectorAll(".layer-row .layer-main")].find((item) => item.textContent.includes("Customer"));
+          customerLayer.click();
+          await sleep(300);
+          const fontControl = doc.querySelector('.context-text select[title="Font family"]');
+          if (!fontControl) throw new Error("text font control missing");
+          fontControl.value = "Liberation Sans";
+          fontControl.dispatchEvent(new Event("change", { bubbles: true }));
+          await sleep(400);
+
+          action(doc, "Preview").click();
+          const preview = await waitFor(() => doc.querySelector(".preview-modal"), 10000);
+          await waitFor(() => preview.querySelector("img")?.naturalWidth > 0, 30000);
+          const previewImg = preview.querySelector("img");
+          if (previewImg.naturalWidth >= 1100) throw new Error(`preview rendered at too high resolution: ${previewImg.naturalWidth}x${previewImg.naturalHeight}`);
+          if (!preview.textContent.includes("Record 1 / 3")) throw new Error("preview record count missing");
+          if (doc.querySelector(".status-preview")) throw new Error("status bar preview button should be removed");
+          if (!action(doc, "Preview")) throw new Error("toolbar preview button missing");
+          const statusRight = doc.querySelector(".editor-statusbar .status-right");
+          const agentStatus = doc.querySelector(".editor-statusbar .status-agent");
+          if (!statusRight || !agentStatus || statusRight.nextElementSibling !== agentStatus) throw new Error("agent status is not placed right of zoom/grid/snap");
+          preview.querySelector('button[title="Next record"]').click();
+          await waitFor(() => preview.textContent.includes("Record 2 / 3"), 10000);
+          await waitFor(() => preview.querySelector("img")?.naturalWidth > 0 && !preview.querySelector(".preview-updating"), 30000);
+          if (preview.querySelector(".error-box")) throw new Error(`preview font error: ${preview.querySelector(".error-box").textContent}`);
+          log(`PREVIEW OK 3 records + navigation + Liberation Sans · ${previewImg.naturalWidth}x${previewImg.naturalHeight} preview`, "ok");
+          [...preview.querySelectorAll(".modal-foot .btn")].find((item) => item.textContent.trim() === "Close").click();
+          await waitFor(() => !doc.querySelector(".preview-modal"), 5000);
+
+          action(doc, "Save").click();
+          await waitFor(() => (doc.querySelector(".editor-statusbar .status-app")?.textContent || "").includes("Saved"), 10000);
+          log(`SAVE OK ${doc.querySelector(".editor-statusbar .status-app").textContent}`, "ok");
+
+          action(doc, "Open").click();
+          const manager = await waitFor(() => [...doc.querySelectorAll(".modal")].find((item) => item.querySelector("h2")?.textContent.trim() === "Templates"), 10000);
+          if (!manager.textContent.includes("New blank") || !manager.textContent.includes("Import .sld file")) throw new Error("template manager actions missing");
+          if (!manager.textContent.includes("Duplicate") || !manager.textContent.includes("Export")) throw new Error("template manager row actions missing");
+          [...manager.querySelectorAll("button")].find((item) => item.textContent.trim() === "Duplicate").click();
+          await waitFor(() => manager.querySelectorAll(".template-row").length >= 2, 10000);
+          log("TEMPLATE MANAGER OK", "ok");
+          manager.querySelector(".modal-head .icon-btn").click();
+
+          doc.querySelector('button[title="Validate"]').click();
+          await waitFor(() => doc.querySelector(".validation-modal"), 30000);
+          log("VALIDATE OK", "ok");
+          [...doc.querySelectorAll(".validation-modal button")].find((item) => item.textContent.includes("Close"))?.click();
+
+          doc.querySelector('button[title="Maximize"]').click();
+          await waitFor(() => doc.querySelector(".editor-shell.fullscreen"), 5000);
+          await sleep(300);
+          const viewportBottom = doc.documentElement.clientHeight;
+          const shellRect = doc.querySelector(".editor-shell").getBoundingClientRect();
+          const statusRect = doc.querySelector(".editor-statusbar").getBoundingClientRect();
+          if (Math.abs(shellRect.bottom - viewportBottom) > 1 || Math.abs(statusRect.bottom - viewportBottom) > 1) {
+            throw new Error(`maximize does not reach viewport bottom: shell=${shellRect.bottom}, status=${statusRect.bottom}, viewport=${viewportBottom}`);
+          }
+          log("MAXIMIZE FLUSH BOTTOM OK", "ok");
+          doc.querySelector('button[title="Maximize"]').click();
+          await waitFor(() => !doc.querySelector(".editor-shell.fullscreen"), 5000);
+
+          action(doc, "Export").click();
+          await waitFor(() => modal(doc, "Export"), 10000);
+          if (modal(doc, "Export").querySelector("select").value !== "current") throw new Error("Export default scope is not Current record");
+          [...modal(doc, "Export").querySelectorAll("button")].find((item) => item.textContent.trim() === "Export").click();
+          await waitFor(() => !modal(doc, "Export"), 90000);
+          if (!(doc.querySelector(".editor-statusbar .status-app")?.textContent || "").includes("current record")) throw new Error("Export did not use current record by default");
+          log("EXPORT OK default Current record", "ok");
+
+          action(doc, "Print").click();
+          await waitFor(() => modal(doc, "Print"), 10000);
+          const printModal = modal(doc, "Print");
+          await waitFor(() => printModal.textContent.includes("Agent found"), 10000);
+          const codeInput = printModal.querySelector('input[placeholder="Pairing code"]');
+          if (codeInput) {
+            codeInput.value = "123456";
+            codeInput.dispatchEvent(new Event("input", { bubbles: true }));
+            [...printModal.querySelectorAll("button")].find((item) => item.textContent.trim() === "Pair agent").click();
+            await waitFor(() => printModal.textContent.includes("connected"), 10000);
+          }
+          await waitFor(() => printModal.querySelectorAll("select option").length > 0, 20000);
+          if (!printModal.querySelector(".print-printer-row") || !printModal.querySelector(".print-copies-inline") || !printModal.querySelector(".print-agent-actions")) throw new Error("print agent controls are not grouped");
+          log("AGENT PAIRED", "ok");
+          [...printModal.querySelectorAll("button")].find((item) => item.textContent.trim() === "Agent print current").click();
+          try {
+            await waitFor(() => printModal.textContent.includes("Printed"), 8000);
+          } catch {
+            await sleep(300);
+            [...printModal.querySelectorAll("button")].find((item) => item.textContent.trim() === "Agent print current")?.click();
+            await waitFor(() => printModal.textContent.includes("Printed"), 20000);
+          }
+          const agentPrintHint = [...printModal.querySelectorAll(".hint")].map((item) => item.textContent).find((text) => text.includes("Printed")) || "";
+          log(`AGENT PRINT OK ${agentPrintHint}`, "ok");
+
+          const pageSetup = printModal.querySelector(".print-page-setup");
+          if (!pageSetup) throw new Error("browser print page setup missing");
+          pageSetup.open = true;
+          const setupInput = (label) => {
+            const field = [...pageSetup.querySelectorAll("label.field")].find((item) => item.firstChild && item.firstChild.textContent.trim() === label);
+            return field?.querySelector("input, select") || null;
+          };
+          const paperControl = setupInput("Paper size");
+          paperControl.value = "Letter";
+          paperControl.dispatchEvent(new Event("change", { bubbles: true }));
+          const orientationControl = setupInput("Orientation");
+          orientationControl.value = "landscape";
+          orientationControl.dispatchEvent(new Event("change", { bubbles: true }));
+          const resolutionControl = setupInput("Resolution");
+          resolutionControl.value = "custom";
+          resolutionControl.dispatchEvent(new Event("change", { bubbles: true }));
+          await sleep(200);
+          const customDpi = setupInput("Custom DPI (72–1200)");
+          if (!customDpi) throw new Error("browser custom DPI missing");
+          customDpi.value = "360";
+          customDpi.dispatchEvent(new Event("input", { bubbles: true }));
+          const margins = { "Margin top (mm)": "5", "Right (mm)": "6", "Bottom (mm)": "7", "Left (mm)": "8" };
+          for (const [label, value] of Object.entries(margins)) {
+            const control = setupInput(label);
+            if (!control) throw new Error(`margin control missing: ${label}`);
+            control.value = value;
+            control.dispatchEvent(new Event("input", { bubbles: true }));
+          }
+
+          let printCalls = 0;
+          let openCalls = 0;
+          Object.defineProperty(doc.defaultView, "print", { configurable: true, value: () => { printCalls += 1; } });
+          Object.defineProperty(doc.defaultView, "open", { configurable: true, value: () => { openCalls += 1; return null; } });
+          [...printModal.querySelectorAll("button")].find((item) => item.textContent.trim() === "Print current").click();
+          await waitFor(() => printCalls > 0, 20000);
+          const printRoot = doc.getElementById("sld-print-root");
+          const printImage = printRoot?.querySelector("img");
+          if (!printImage || !printImage.naturalWidth) throw new Error("browser print image missing");
+          if (openCalls !== 0) throw new Error(`browser print opened ${openCalls} tab(s)`);
+          const printCss = doc.getElementById("sld-print-style")?.textContent || "";
+          if (!printCss.includes("size: 279.4mm 215.9mm")) throw new Error("browser print landscape Letter paper not applied");
+          if (!printCss.includes("left: 65.7mm") || !printCss.includes("top: 56.95mm")) throw new Error("browser print margins/centering not applied");
+          if (!printCss.includes("display: block; width: 279.4mm") || !printCss.includes("page-break-after: always")) throw new Error("browser print page layout changed");
+          if (!printCss.includes("width: 150mm") || !printCss.includes("height: 100mm")) throw new Error("browser print label size changed");
+          log(`BROWSER PRINT OK ${printImage.naturalWidth}x${printImage.naturalHeight} · Letter landscape · 360 dpi`, "ok");
+          printRoot?.remove();
+          doc.getElementById("sld-print-style")?.remove();
+
+          [...printModal.querySelectorAll("button")].find((item) => item.textContent.trim().startsWith("Print all")).click();
+          await waitFor(() => printCalls >= 2, 20000);
+          const allRoot = doc.getElementById("sld-print-root");
+          const allPages = allRoot ? [...allRoot.querySelectorAll(".sld-print-page")] : [];
+          if (allPages.length !== 3) throw new Error(`browser print all produced ${allPages.length} page(s)`);
+          if (allPages.some((page) => !page.querySelector("img")?.naturalWidth)) throw new Error("browser print all has unloaded images");
+          log("BROWSER PRINT ALL OK 3 pages", "ok");
+          allRoot?.remove();
+          doc.getElementById("sld-print-style")?.remove();
+
+          printModal.parentElement.click();
+          await waitFor(() => !modal(doc, "Print"), 5000);
+
+          const palette = (name) => [...doc.querySelectorAll(".palette-btn")].find((item) => item.textContent.trim() === name);
+          palette("Rich text").click();
+          await sleep(400);
+          [...doc.querySelectorAll(".btn")].find((item) => item.textContent.includes("Edit rich text")).click();
+          const richDialog = await waitFor(() => doc.querySelector(".rich-dialog"), 10000);
+          await sleep(400);
+          const richBtnH = richDialog.querySelector(".rt-btn").getBoundingClientRect().height;
+          const richSelH = richDialog.querySelector(".rt-font").getBoundingClientRect().height;
+          if (Math.abs(richBtnH - richSelH) > 1) throw new Error(`rich controls misaligned: ${richBtnH} vs ${richSelH}`);
+          const qlEditor = richDialog.querySelector(".ql-editor");
+          qlEditor.focus();
+          doc.execCommand("selectAll");
+          await sleep(100);
+          richDialog.querySelector('.rt-btn[title="Bold"]').click();
+          await sleep(200);
+          if (!qlEditor.querySelector("strong") && !qlEditor.innerHTML.includes("font-weight")) throw new Error("bold was not applied");
+          [...richDialog.querySelectorAll(".modal-foot .btn")].find((item) => item.textContent.trim() === "Apply").click();
+          await waitFor(() => !doc.querySelector(".rich-dialog"), 5000);
+          log("RICH TEXT DIALOG OK", "ok");
+
+          palette("Table").click();
+          await sleep(400);
+          const tableLayer = [...doc.querySelectorAll(".layer-row")].find((item) => item.textContent.includes("Table"));
+          tableLayer.querySelector(".layer-main").dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+          const tableDialog = await waitFor(() => doc.querySelector(".table-dialog"), 10000);
+          await sleep(400);
+          const tableBtnH = tableDialog.querySelector(".tbl-row .btn").getBoundingClientRect().height;
+          const tableInputH = tableDialog.querySelector(".tbl-row .input").getBoundingClientRect().height;
+          if (Math.abs(tableBtnH - tableInputH) > 1) throw new Error(`table controls misaligned: ${tableBtnH} vs ${tableInputH}`);
+          tableDialog.querySelector('button[title="Align centre"]').click();
+          [...tableDialog.querySelectorAll(".modal-foot .btn")].find((item) => item.textContent.trim() === "Apply").click();
+          await waitFor(() => !doc.querySelector(".table-dialog"), 5000);
+          log("TABLE DIALOG OK", "ok");
+
+          palette("Text").click(); await sleep(300);
+          palette("Text").click(); await sleep(300);
+          const textLayers = [...doc.querySelectorAll(".layer-row .layer-main")].slice(-2);
+          textLayers[0].dispatchEvent(new MouseEvent("click", { bubbles: true }));
+          textLayers[1].dispatchEvent(new MouseEvent("click", { bubbles: true, ctrlKey: true }));
+          await sleep(250);
+          doc.querySelector('button[title="Group selection"]')?.click();
+          await sleep(400);
+          const groupRow = doc.querySelector(".group-row");
+          if (!groupRow) throw new Error("group was not created");
+          groupRow.querySelector(".group-main").dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+          const renameInput = await waitFor(() => doc.querySelector(".group-rename input"), 5000);
+          renameInput.value = "Packaging";
+          renameInput.dispatchEvent(new Event("input", { bubbles: true }));
+          doc.querySelector(".group-rename .btn").click();
+          await sleep(400);
+          if (![...doc.querySelectorAll(".group-row .layer-name")].some((item) => item.textContent.includes("Packaging"))) throw new Error("group rename not saved");
+          log("GROUP RENAME OK", "ok");
+
+          document.body.dataset.state = "done";
+          document.title = "DONE";
+        } catch (error) {
+          log(`ERROR ${error.message}`, "err");
+          const openPrint = modal(doc, "Print");
+          if (openPrint) log(`PRINT MODAL ${openPrint.textContent.replace(/\s+/g, " ").slice(0, 320)}`, "err");
+          log(`STATUS ${doc.querySelector(".editor-statusbar .status-app")?.textContent || "?"}`, "err");
+          document.body.dataset.state = "error";
+          document.title = "ERROR";
+        }
+      });
+    </script>
+  </body>
+</html>

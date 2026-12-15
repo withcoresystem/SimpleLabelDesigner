@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+  <head><meta charset="utf-8"><title>runtime</title></head>
+  <body>
+    <pre id="out"></pre>
+    <script>
+      const out = document.getElementById("out");
+      const log = (line) => { out.textContent += line + "\n"; };
+      window.onerror = (message, source, line) => log(`WINDOW ERROR ${message} @${line}`);
+      log("start");
+      try {
+        localStorage.setItem("diag", "1");
+        log(`localStorage OK ${localStorage.getItem("diag")}`);
+      } catch (error) {
+        log(`localStorage ERR ${error.name}: ${error.message}`);
+      }
+      try {
+        log(`indexedDB ${typeof indexedDB}`);
+        const request = indexedDB.open("sld-diag", 1);
+        request.onupgradeneeded = () => log("idb upgrade");
+        request.onsuccess = () => {
+          log("idb open OK");
+          request.result.close();
+          document.body.dataset.idb = "ok";
+        };
+        request.onerror = () => {
+          log(`idb ERR ${request.error}`);
+          document.body.dataset.idb = "err";
+        };
+        setTimeout(() => {
+          if (!document.body.dataset.idb) log("idb STILL PENDING");
+        }, 2500);
+      } catch (error) {
+        log(`idb ERR ${error.name}: ${error.message}`);
+      }
+      fetch("http://127.0.0.1:17890/v1/health")
+        .then((response) => response.text())
+        .then((text) => log(`agent OK ${text}`))
+        .catch((error) => log(`agent ERR ${error.message}`));
+      log("script end");
+      document.title = "DONE";
+    </script>
+  </body>
+</html>

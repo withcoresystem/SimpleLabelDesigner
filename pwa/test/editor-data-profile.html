@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>SLD editor dynamic data profile test</title>
+  <style>
+    body { font: 14px/1.5 monospace; padding: 20px; background: #f8fafc; color: #0f172a; }
+    pre { background: #fff; border: 1px solid #dbe3ec; border-radius: 8px; padding: 14px; white-space: pre-wrap; }
+    iframe { width: 1400px; height: 900px; border: 1px solid #94a3b8; }
+    .ok { color: #047857; } .err { color: #b42318; }
+  </style>
+</head>
+<body>
+  <h1>SLD editor saved dynamic data source</h1>
+  <pre id="out">running…</pre>
+  <iframe id="app" src="/" title="SLD Editor"></iframe>
+  <script>
+    const out = document.getElementById('out');
+    const frame = document.getElementById('app');
+    const log = (line, cls = '') => { const span = document.createElement('span'); span.className = cls; span.textContent = line + '\n'; out.append(span); };
+    const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+    async function waitFor(fn, timeout = 30000) { const started = Date.now(); while (Date.now() - started < timeout) { try { const value = fn(); if (value) return value; } catch {} await sleep(120); } throw new Error('timeout waiting for condition'); }
+    function action(doc, text) { return [...doc.querySelectorAll('.app-actions button')].find((item) => item.textContent.trim() === text); }
+    function modal(doc, title) { return [...doc.querySelectorAll('.modal')].find((item) => item.querySelector('h2')?.textContent.trim() === title); }
+    function fieldByLabel(scope, label) { return [...scope.querySelectorAll('label.field')].find((item) => item.firstChild && item.firstChild.textContent.trim() === label); }
+    function statusOf(doc) { return doc.querySelector('.editor-statusbar .status-app')?.textContent || ''; }
+    async function pair(doc) {
+      action(doc, 'Print').click();
+      const printModal = await waitFor(() => modal(doc, 'Print'), 10000);
+      await waitFor(() => printModal.textContent.includes('Agent found'), 10000);
+      const codeInput = printModal.querySelector('input[placeholder="Pairing code"]');
+      if (codeInput) {
+        codeInput.value = '123456';
+        codeInput.dispatchEvent(new Event('input', { bubbles: true }));
+        [...printModal.querySelectorAll('button')].find((item) => item.textContent.trim() === 'Pair agent').click();
+        await waitFor(() => printModal.textContent.includes('connected'), 10000);
+      }
+      printModal.querySelector('.modal-head .icon-btn').click();
+      await waitFor(() => !modal(doc, 'Print'), 5000);
+    }
+    async function openData(doc) {
+      action(doc, 'Data').click();
+      return await waitFor(() => modal(doc, 'Data'), 5000);
+    }
+    async function run() {
+      let doc = frame.contentDocument;
+      let win = frame.contentWindow;
+      try {
+        await waitFor(() => doc.querySelector('.editor-toolbar') && doc.querySelector('canvas'), 20000);
+        await waitFor(() => statusOf(doc).includes('Storage ready'), 15000);
+        log('EDITOR READY', 'ok');
+        await pair(doc);
+        log('AGENT PAIRED', 'ok');
+
+        let dataModal = await openData(doc);
+        const fieldset = await waitFor(() => dataModal.querySelector('fieldset.agent-fieldset:not([disabled])'), 5000);
+        const pathInput = fieldByLabel(fieldset, 'SQLite path').querySelector('input');
+        pathInput.value = 'test/sample.sqlite';
+        pathInput.dispatchEvent(new Event('input', { bubbles: true }));
+        const query = fieldByLabel(fieldset, 'Query').querySelector('textarea');
+        query.value = 'SELECT order_no, customer, qty FROM orders ORDER BY order_no';
+        query.dispatchEvent(new Event('input', { bubbles: true }));
+        [...fieldset.querySelectorAll('button')].find((button) => button.textContent.includes('Load via agent')).click();
+        await waitFor(() => dataModal.textContent.includes('Loaded 3 dynamic record(s) via agent'), 30000);
+        log('DYNAMIC LOAD OK 3 records', 'ok');
+
+        const profileSelect = () => fieldByLabel(fieldset, 'Saved data source')?.querySelector('select');
+        await waitFor(() => profileSelect() && profileSelect().value, 5000);
+        const profileId = profileSelect().value;
+        const optionText = [...profileSelect().options].find((option) => option.value === profileId)?.textContent || '';
+        if (!optionText.includes('sample.sqlite') || !optionText.includes('SQLite')) throw new Error(`saved profile option wrong: ${optionText}`);
+        log(`PROFILE AUTO-SAVED OK ${optionText}`, 'ok');
+        dataModal.querySelector('.modal-foot button').click();
+        await waitFor(() => !modal(doc, 'Data'), 5000);
+
+        frame.removeEventListener('load', run);
+        frame.contentWindow.location.reload();
+        await new Promise((resolve) => frame.addEventListener('load', resolve, { once: true }));
+        doc = frame.contentDocument;
+        win = frame.contentWindow;
+        await waitFor(() => doc.querySelector('.editor-toolbar') && doc.querySelector('canvas'), 20000);
+        await waitFor(() => statusOf(doc).includes('Storage ready'), 15000);
+        dataModal = await openData(doc);
+        const fieldset2 = await waitFor(() => dataModal.querySelector('fieldset.agent-fieldset:not([disabled])'), 5000);
+        const profileSelect2 = fieldByLabel(fieldset2, 'Saved data source').querySelector('select');
+        if (!profileSelect2.value) throw new Error('saved profile was not selected after reload');
+        const savedOption = [...profileSelect2.options].find((option) => option.value === profileSelect2.value)?.textContent || '';
+        if (!savedOption.includes('sample.sqlite')) throw new Error(`profile not restored: ${savedOption}`);
+        const path2 = fieldByLabel(fieldset2, 'SQLite path').querySelector('input').value;
+        const query2 = fieldByLabel(fieldset2, 'Query').querySelector('textarea').value;
+        if (path2 !== 'test/sample.sqlite') throw new Error(`SQLite path not restored: ${path2}`);
+        if (!query2.includes('FROM orders')) throw new Error(`query not restored: ${query2}`);
+        const dynamicText = fieldset2.textContent || '';
+        if (!dynamicText.includes('Profile “sample.sqlite” loaded')) throw new Error(`profile status not restored: ${dynamicText}`);
+        const stored = JSON.parse(win.localStorage.getItem('sld.dataProfiles') || '[]');
+        if (!Array.isArray(stored) || !stored.some((item) => item.id === profileSelect2.value)) throw new Error('profile missing from localStorage');
+        if (JSON.stringify(stored).toLowerCase().includes('password')) throw new Error('profile unexpectedly stores a password field');
+        log('PROFILE PERSISTS AFTER RELOAD OK', 'ok');
+
+        document.body.dataset.state = 'done';
+        document.title = 'DONE';
+      } catch (error) {
+        log(`ERROR ${error.message}`, 'err');
+        log(`STATUS ${statusOf(doc)}`, 'err');
+        document.body.dataset.state = 'error';
+        document.title = 'ERROR';
+      }
+    }
+    frame.addEventListener('load', run);
+  </script>
+</body>
+</html>

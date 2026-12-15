@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>SLD editor multi-tab warning test</title>
+  <style>
+    body { font: 14px/1.5 monospace; padding: 20px; background: #f8fafc; color: #0f172a; }
+    pre { background: #fff; border: 1px solid #dbe3ec; border-radius: 8px; padding: 14px; white-space: pre-wrap; }
+    iframe { width: 900px; height: 700px; border: 1px solid #94a3b8; margin: 4px; }
+    .ok { color: #047857; } .err { color: #b42318; }
+  </style>
+</head>
+<body>
+  <h1>SLD editor multi-tab warning</h1>
+  <pre id="out">running…</pre>
+  <iframe id="app-a" src="/" title="SLD tab A"></iframe>
+  <iframe id="app-b" src="/" title="SLD tab B"></iframe>
+  <script>
+    const out = document.getElementById('out');
+    const frameA = document.getElementById('app-a');
+    const frameB = document.getElementById('app-b');
+    const log = (line, cls = '') => { const span = document.createElement('span'); span.className = cls; span.textContent = line + '\n'; out.append(span); };
+    const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+    async function waitFor(fn, timeout = 30000) { const started = Date.now(); while (Date.now() - started < timeout) { try { const value = fn(); if (value) return value; } catch {} await sleep(150); } throw new Error('timeout waiting for condition'); }
+    function ready(doc) { return doc.querySelector('.editor-toolbar') && doc.querySelector('canvas') && (doc.querySelector('.editor-statusbar .status-app')?.textContent || '').includes('Storage ready'); }
+    async function run() {
+      try {
+        const docA = frameA.contentDocument;
+        const docB = frameB.contentDocument;
+        await waitFor(() => ready(docA) && ready(docB), 30000);
+        log('TWO EDITOR TABS READY', 'ok');
+        await waitFor(() => docA.querySelector('.tab-banner') && docB.querySelector('.tab-banner'), 15000);
+        const bannerA = docA.querySelector('.tab-banner')?.textContent || '';
+        if (!bannerA.includes('other SLD tab') || !bannerA.includes('close one tab')) throw new Error(`multi-tab warning text missing: ${bannerA}`);
+        const readonlyCount = [docA, docB].filter((doc) => doc.querySelector('.readonly-banner')).length;
+        if (readonlyCount !== 1) throw new Error(`expected one Web Locks view-only tab, got ${readonlyCount}`);
+        log('MULTI-TAB WARNING + WEB LOCKS VIEW-ONLY OK', 'ok');
+        frameB.remove();
+        await waitFor(() => !docA.querySelector('.tab-banner'), 22000);
+        log('MULTI-TAB WARNING CLEARS OK', 'ok');
+        document.body.dataset.state = 'done';
+        document.title = 'DONE';
+      } catch (error) {
+        log(`ERROR ${error.message}`, 'err');
+        document.body.dataset.state = 'error';
+        document.title = 'ERROR';
+      }
+    }
+    let loaded = 0;
+    function loadedOne() {
+      loaded += 1;
+      if (loaded === 2) void run();
+    }
+    frameA.addEventListener('load', loadedOne);
+    frameB.addEventListener('load', loadedOne);
+  </script>
+</body>
+</html>

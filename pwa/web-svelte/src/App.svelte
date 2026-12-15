@@ -1,0 +1,2669 @@
+<script lang="ts">
+  import { onMount } from 'svelte'
+  import * as XLSX from 'xlsx'
+  import KonvaEditor from './components/KonvaEditor.svelte'
+  import Icon from './components/Icon.svelte'
+  import type { TemplateDoc } from './lib/types'
+  import { applyDataFormats, exportAllDocs, exportDoc } from './lib/core'
+  import { getRecord, getRows, setRows } from './lib/dataset'
+  import { resolveCodePattern } from './lib/code'
+  import { clearCustomFonts, listCustomFonts } from './lib/fonts'
+
+  interface PrinterProfile {
+    id: string
+    name: string
+    protocol?: string
+    language?: string
+    mode?: string
+    address?: string
+    dpi?: number
+    widthMm?: number
+    heightMm?: number
+    darkness?: number
+    speed?: number
+    offsetXMm?: number
+    offsetYMm?: number
+    mediaSensor?: string
+    gapMm?: number
+    default?: boolean
+  }
+
+  interface DataProfile {
+    id: string
+    name: string
+    kind: 'sqlite' | 'sqlserver'
+    path: string
+    server: string
+    database: string
+    user: string
+    encrypt: boolean
+    query: string
+    formats: string
+  }
+
+  interface DataFormatSpec {
+    type?: string
+    trim?: boolean
+    case?: string
+    prefix?: string
+    suffix?: string
+    decimals?: number
+    thousands?: boolean
+    dateInput?: string
+    dateFormat?: string
+    trueLabel?: string
+    falseLabel?: string
+  }
+
+  interface BrowserPrintSettings {
+    paper: string
+    widthMm: number
+    heightMm: number
+    orientation: 'portrait' | 'landscape'
+    dpi: number
+    marginTopMm: number
+    marginRightMm: number
+    marginBottomMm: number
+    marginLeftMm: number
+  }
+
+  const BROWSER_PAPER_SIZES: Record<string, { widthMm: number; heightMm: number }> = {
+    A4: { widthMm: 210, heightMm: 297 },
+    A5: { widthMm: 148, heightMm: 210 },
+    Letter: { widthMm: 215.9, heightMm: 279.4 },
+    '4x6': { widthMm: 101.6, heightMm: 152.4 },
+  }
+
+  function defaultBrowserPrintSettings(): BrowserPrintSettings {
+    return {
+      paper: 'A4', widthMm: 210, heightMm: 297, orientation: 'portrait', dpi: 300,
+      marginTopMm: 0, marginRightMm: 0, marginBottomMm: 0, marginLeftMm: 0,
+    }
+  }
+
+  function loadBrowserPrintSettings(): BrowserPrintSettings {
+    try {
+      const raw = localStorage.getItem('sld.browserPrint')
+      if (!raw) return defaultBrowserPrintSettings()
+      const parsed = JSON.parse(raw) as Partial<BrowserPrintSettings>
+      return { ...defaultBrowserPrintSettings(), ...parsed }
+    } catch {
+      return defaultBrowserPrintSettings()
+    }
+  }
+
+  const DATA_PROFILES_KEY = 'sld.dataProfiles'
+  const LAST_DATA_PROFILE_KEY = 'sld.dataProfileId'
+
+  function readDataProfiles(): DataProfile[] {
+    try {
+      const raw = localStorage.getItem(DATA_PROFILES_KEY)
+      if (!raw) return []
+      const parsed = JSON.parse(raw) as unknown
+      if (!Array.isArray(parsed)) return []
+      return parsed.filter((item): item is DataProfile => {
+        if (!item || typeof item !== 'object') return false
+        const profile = item as Partial<DataProfile>
+        return typeof profile.id === 'string' && typeof profile.name === 'string' &&
+          (profile.kind === 'sqlite' || profile.kind === 'sqlserver')
+      })
+    } catch {
+      return []
+    }
+  }
+
+  function parseDataFormatsOrNull(raw: string): Record<string, DataFormatSpec> | null {
+    try {
+      const parsed = JSON.parse(raw) as unknown
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed as Record<string, DataFormatSpec>
+    } catch {}
+    return null
+  }
+
+  function parseDataFormats(raw: string): Record<string, DataFormatSpec> {
+    return parseDataFormatsOrNull(raw) || {}
+  }
+
+  function writeDataProfiles(profiles: DataProfile[]): void {
+    try {
+      localStorage.setItem(DATA_PROFILES_KEY, JSON.stringify(profiles))
+    } catch {
+      // Storage may be unavailable in private mode; profiles stay in memory.
+    }
+  }
+
+  function normalizeWebLayout(source: TemplateDoc): TemplateDoc {
+    const widthMm = Number(source.size?.widthMm || 100)
+    const heightMm = Number(source.size?.heightMm || 100)
+    return {
+      ...source,
+      layout: {
+        ...(source.layout || {}),
+        media: 'label',
+        mediaWidthMm: widthMm,
+        mediaHeightMm: heightMm,
+        columns: 1,
+        rows: 1,
+        gapXMm: 0,
+        gapYMm: 0,
+        margin: { top: 0, right: 0, bottom: 0, left: 0 },
+      },
+    }
+  }
+
+  function blankDoc(): TemplateDoc {
+    return {
+      schemaVersion: 2,
+      id: `tpl_${Date.now().toString(36)}`,
+      name: 'Untitled',
+      version: 1,
+      size: { widthMm: 150, heightMm: 100 },
+      dpi: 203,
+      layout: {
+        media: 'label',
+        orientation: 'landscape',
+        mediaWidthMm: 150,
+        mediaHeightMm: 100,
+        margin: { top: 0, right: 0, bottom: 0, left: 0 },
+        columns: 1,
+        rows: 1,
+      },
+      elements: [],
+    }
+  }
+
+  function sampleDoc(): TemplateDoc {
+    return {
+      schemaVersion: 2,
+      id: 'local_spike',
+      name: 'Konva Editor Spike',
+      version: 1,
+      size: { widthMm: 150, heightMm: 100 },
+      dpi: 203,
+      layout: {
+        media: 'label',
+        orientation: 'landscape',
+        mediaWidthMm: 150,
+        mediaHeightMm: 100,
+        margin: { top: 0, right: 0, bottom: 0, left: 0 },
+        columns: 1,
+        rows: 1,
+      },
+      elements: [
+        {
+          id: 'title', type: 'text', name: 'Title', x: 6, y: 6, w: 138, h: 16, rotation: 0, z: 1,
+          text: 'SLD WEB EDITOR',
+          style: { fontFamily: 'Noto Sans', fontSizePt: 28, bold: true, align: 'left', color: '#0f172a' },
+        },
+        {
+          id: 'customer', type: 'text', name: 'Customer', x: 6, y: 30, w: 138, h: 12, rotation: 0, z: 1,
+          text: '{{customer}}',
+          style: { fontFamily: 'Noto Sans', fontSizePt: 18, bold: true, align: 'left', color: '#0f172a' },
+        },
+        {
+          id: 'order', type: 'text', name: 'Order', x: 6, y: 48, w: 100, h: 9, rotation: 0, z: 1,
+          text: 'Order: {{order_no}}',
+          style: { fontFamily: 'Noto Sans', fontSizePt: 11, align: 'left', color: '#334155' },
+        },
+        {
+          id: 'barcode', type: 'barcode', name: 'Barcode', x: 6, y: 64, w: 80, h: 24, rotation: 0, z: 1,
+          barcode: { symbology: 'code128', data: 'ORD-SO-1001', showText: true },
+          style: { color: '#0f172a' },
+        },
+        {
+          id: 'box', type: 'rect', name: 'Box', x: 94, y: 62, w: 50, h: 28, rotation: 0, z: 0,
+          shape: 'roundrect',
+          style: { fill: '#ecfdf5', stroke: '#0f766e', strokeWidthMm: 0.4, cornerRadiusMm: 2 },
+        },
+      ],
+    }
+  }
+
+  let doc = $state<TemplateDoc>(sampleDoc())
+  let editorKey = $state(0)
+  let db: IDBDatabase | null = null
+  let dbReady = $state(false)
+  let templates = $state<Array<{ id: string; name: string; widthMm: number; heightMm: number; objects: number }>>([])
+  let selectedTemplate = $state('')
+  let status = $state('')
+  let saveTimer: ReturnType<typeof setTimeout> | undefined
+  let fileInput: HTMLInputElement | undefined
+  let openOpen = $state(false)
+  let saveAsOpen = $state(false)
+  let exportOpen = $state(false)
+  let printOpen = $state(false)
+  let agentOpen = $state(false)
+  let dataOpen = $state(false)
+  let aboutOpen = $state(false)
+  let storageOpen = $state(false)
+  let resetBusy = $state(false)
+  let resetMessage = $state('')
+  let updateReady = $state(false)
+  let updateApplying = $state(false)
+  let updateWorker: ServiceWorker | null = null
+  const TAB_ID = `tab_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`
+  let otherTabCount = $state(0)
+  let tabWarningDismissed = $state(false)
+  let storageWritable = $state(true)
+  let releaseStorageLock: (() => void) | null = null
+  let editorApi = $state<Record<string, () => void> | null>(null)
+  let editorCaps = $state({ canUndo: false, canRedo: false, hasSelection: false, canPaste: false })
+  let leftPanelOpen = $state(true)
+  let rightPanelOpen = $state(true)
+  let exportScope = $state<'current' | 'all'>('current')
+  let exportFormat = $state('pdf')
+  let exportBusy = $state(false)
+  let printBusy = $state(false)
+  let agentPrintBusy = $state(false)
+  let dataBusy = $state(false)
+  let saveAsName = $state('')
+  let copies = $state(1)
+  let darkness = $state(15)
+  let speed = $state(4)
+
+  const AGENT_URL = 'http://127.0.0.1:17890'
+  const APP_VERSION = '1.2.0'
+  const AGENT_RELEASE_TAG = 'pwa-v1.2.0'
+  const AGENT_RELEASES_URL = `https://github.com/withcoresystem/SimpleLabelDesigner/releases/tag/${AGENT_RELEASE_TAG}`
+  const AGENT_WINDOWS_URL = `https://github.com/withcoresystem/SimpleLabelDesigner/releases/download/${AGENT_RELEASE_TAG}/sld-agent-windows-amd64.zip`
+  const AGENT_LINUX_URL = `https://github.com/withcoresystem/SimpleLabelDesigner/releases/download/${AGENT_RELEASE_TAG}/sld-agent-linux-amd64.tar.gz`
+  const isWindowsClient = typeof navigator !== 'undefined' && /Windows/i.test(navigator.userAgent)
+  const isLinuxClient = typeof navigator !== 'undefined' && /Linux/i.test(navigator.userAgent) && !/Android/i.test(navigator.userAgent)
+  function agentDownloadInfo() {
+    if (isWindowsClient) return { href: AGENT_WINDOWS_URL, label: 'Download agent for Windows', command: 'sld-agent.exe' }
+    if (isLinuxClient) return { href: AGENT_LINUX_URL, label: 'Download agent for Linux', command: './sld-agent' }
+    return { href: AGENT_RELEASES_URL, label: 'Download agent (GitHub Releases)', command: 'sld-agent' }
+  }
+  const agentDownload = $derived(agentDownloadInfo())
+  let agentOnline = $state(false)
+  let agentPlatform = $state('')
+  let agentPaired = $state(Boolean(localStorage.getItem('sld.agentToken')))
+  let agentMessage = $state('Agent: checking…')
+  let pairCode = $state('')
+  let printers = $state<PrinterProfile[]>([])
+  let printerId = $state('')
+  let printerSettingsOpen = $state(false)
+  let printerDraft = $state<PrinterProfile | null>(null)
+  let printerIsNew = $state(false)
+  let printerBusy = $state(false)
+  let printerMessage = $state('')
+  let printerError = $state('')
+  let printerDpiCustom = $state(false)
+  let browserPrintSettings = $state<BrowserPrintSettings>(loadBrowserPrintSettings())
+  let browserDpiCustom = $state(![203, 300, 600].includes(Number(loadBrowserPrintSettings().dpi || 300)))
+  let records = $state<Record<string, unknown>[]>(getRows())
+  let rawRecords = $state<Record<string, unknown>[]>(getRows())
+  let recordIndex = $state(0)
+  type ExcelSheet = { name: string; rows: Record<string, unknown>[] }
+  let excelSheets = $state<ExcelSheet[]>([])
+  let excelSheetChoice = $state('0')
+  let excelFileName = $state('')
+  const excelTotalRows = $derived(excelSheets.reduce((sum, sheet) => sum + sheet.rows.length, 0))
+  let batchFormat = $state('pdf')
+  let dataInput: HTMLInputElement | undefined
+  let dataKind = $state('sqlite')
+  let sqlitePath = $state('test/sample.sqlite')
+  let sqlServer = $state('192.168.80.162:1433')
+  let sqlDatabase = $state('SLD_Demo')
+  let sqlUser = $state('sld_reader')
+  let sqlPassword = $state('')
+  let sqlEncrypt = $state(true)
+  let agentCheckSeq = 0
+  const selectedPrinter = $derived(printers.find((profile) => profile.id === printerId) ?? null)
+  let dataQuery = $state('SELECT order_no, customer, qty FROM orders ORDER BY order_no')
+  let dataFormats = $state('{}')
+  let dataFormatSpecs = $state<Record<string, DataFormatSpec>>({})
+  let formatOpen = $state(false)
+  let formatDraftSpecs = $state<Record<string, DataFormatSpec>>({})
+  let formatDraftJson = $state('{}')
+  let formatBusy = $state(false)
+  let formatError = $state('')
+  const formatColumns = $derived.by(() => {
+    const names = new Set(Object.keys(formatDraftSpecs))
+    for (const row of records) for (const key of Object.keys(row)) names.add(key)
+    return [...names]
+  })
+  let dynamicStatus = $state('')
+  let dataProfiles = $state<DataProfile[]>(readDataProfiles())
+  let dataProfileId = $state(typeof localStorage === 'undefined' ? '' : localStorage.getItem(LAST_DATA_PROFILE_KEY) || '')
+
+  $effect(() => {
+    const name = (doc.name || '').trim()
+    document.title = name ? `${name} | Simple Label Designer` : 'Simple Label Designer'
+  })
+
+  function openDB(): Promise<IDBDatabase> {
+    return new Promise((resolve, reject) => {
+      const request = indexedDB.open('sld-pwa', 1)
+      request.onupgradeneeded = () => {
+        const database = request.result
+        if (!database.objectStoreNames.contains('templates')) database.createObjectStore('templates', { keyPath: 'id' })
+        if (!database.objectStoreNames.contains('state')) database.createObjectStore('state', { keyPath: 'id' })
+      }
+      request.onsuccess = () => resolve(request.result)
+      request.onerror = () => reject(request.error)
+    })
+  }
+
+  function dbRequest<T>(mode: IDBTransactionMode, store: string, action: (s: IDBObjectStore) => IDBRequest<T>): Promise<T> {
+    return new Promise((resolve, reject) => {
+      if (!db) {
+        reject(new Error('database not ready'))
+        return
+      }
+      const request = action(db.transaction(store, mode).objectStore(store))
+      request.onsuccess = () => resolve(request.result)
+      request.onerror = () => reject(request.error)
+    })
+  }
+
+  function dbPut(store: string, value: unknown): Promise<IDBValidKey> {
+    return dbRequest('readwrite', store, (s) => s.put(value))
+  }
+
+  async function refreshTemplates() {
+    if (!db) return
+    const all = await dbRequest<TemplateDoc[]>('readonly', 'templates', (s) => s.getAll())
+    templates = all
+      .map((item) => ({
+        id: item.id || '',
+        name: item.name || 'Untitled',
+        widthMm: Number(item.size?.widthMm || 0),
+        heightMm: Number(item.size?.heightMm || 0),
+        objects: Array.isArray(item.elements) ? item.elements.length : 0,
+      }))
+      .filter((item) => item.id)
+      .sort((a, b) => a.name.localeCompare(b.name))
+  }
+
+  function excelState(): { fileName: string; choice: string; sheets: ExcelSheet[] } | null {
+    if (!excelSheets.length) return null
+    return {
+      fileName: excelFileName,
+      choice: excelSheetChoice,
+      sheets: JSON.parse(JSON.stringify(excelSheets)) as ExcelSheet[],
+    }
+  }
+
+  function canWriteStorage(): boolean {
+    if (storageWritable) return true
+    status = 'View-only tab: another SLD tab owns storage. Close it and reload.'
+    return false
+  }
+
+  function scheduleAutosave() {
+    if (!storageWritable) return
+    clearTimeout(saveTimer)
+    saveTimer = setTimeout(() => {
+      if (!db || !storageWritable) return
+      void dbPut('state', {
+        id: 'editor-current',
+        template: JSON.parse(JSON.stringify(doc)),
+        rows: JSON.parse(JSON.stringify(records)),
+        rawRows: JSON.parse(JSON.stringify(rawRecords)),
+        formats: dataFormats,
+        excel: excelState(),
+      })
+    }, 500)
+  }
+
+  function onchange(next: TemplateDoc) {
+    doc = next
+    scheduleAutosave()
+  }
+
+  async function saveTemplate() {
+    if (!canWriteStorage()) return
+    if (!db || !dbReady) {
+      status = 'IndexedDB is still loading'
+      return
+    }
+    if (!doc.id) doc.id = `tpl_${Date.now().toString(36)}`
+    doc.name = (doc.name || 'Untitled').trim() || 'Untitled'
+    status = 'Saving…'
+    await dbPut('templates', JSON.parse(JSON.stringify(doc)))
+    await dbPut('state', {
+      id: 'editor-current',
+      template: JSON.parse(JSON.stringify(doc)),
+      rows: JSON.parse(JSON.stringify(records)),
+      rawRows: JSON.parse(JSON.stringify(rawRecords)),
+      formats: dataFormats,
+      excel: excelState(),
+    })
+    await refreshTemplates()
+    selectedTemplate = doc.id
+    status = `Saved ${doc.name}`
+  }
+
+  async function loadTemplate(id: string) {
+    if (!db || !id) return
+    status = 'Loading template…'
+    const found = await dbRequest<TemplateDoc | undefined>('readonly', 'templates', (s) => s.get(id))
+    if (!found) return
+    doc = normalizeWebLayout(found)
+    editorKey += 1
+    selectedTemplate = id
+    status = `Loaded ${doc.name || 'template'}`
+    scheduleAutosave()
+  }
+
+  async function deleteTemplate(id: string) {
+    if (!canWriteStorage()) return
+    if (!db) return
+    const entry = templates.find((item) => item.id === id)
+    if (!window.confirm(`Delete template “${entry?.name || id}”?`)) return
+    await dbRequest('readwrite', 'templates', (store) => store.delete(id))
+    if (doc.id === id) selectedTemplate = ''
+    await refreshTemplates()
+    status = `Deleted ${entry?.name || 'template'}`
+  }
+
+  async function duplicateTemplate(id: string) {
+    if (!canWriteStorage()) return
+    if (!db) return
+    const found = await dbRequest<TemplateDoc | undefined>('readonly', 'templates', (store) => store.get(id))
+    if (!found) return
+    const copy = JSON.parse(JSON.stringify(found)) as TemplateDoc
+    copy.id = `tpl_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`
+    copy.name = `${found.name || 'Untitled'} copy`
+    await dbPut('templates', normalizeWebLayout(copy))
+    await refreshTemplates()
+    status = `Duplicated ${found.name || 'template'}`
+  }
+
+  async function downloadTemplate(id: string) {
+    if (!db) return
+    const found = await dbRequest<TemplateDoc | undefined>('readonly', 'templates', (store) => store.get(id))
+    if (!found) return
+    const blob = new Blob([JSON.stringify(normalizeWebLayout(found), null, 2)], { type: 'application/json' })
+    downloadBlob(blob, `${(found.name || 'label').replace(/[^\w.-]+/g, '-').toLowerCase()}.sld`)
+    status = `Exported ${found.name || 'template'}`
+  }
+
+  function newTemplate() {
+    setRows([])
+    records = []
+    rawRecords = []
+    recordIndex = 0
+    excelSheets = []
+    excelSheetChoice = '0'
+    excelFileName = ''
+    dataFormats = '{}'
+    dataFormatSpecs = {}
+    formatDraftSpecs = {}
+    formatDraftJson = '{}'
+    dynamicStatus = ''
+    doc = blankDoc()
+    selectedTemplate = ''
+    editorKey += 1
+    status = 'New label'
+    scheduleAutosave()
+  }
+
+  function openFile() {
+    fileInput?.click()
+  }
+
+  async function onFile(event: Event) {
+    const input = event.currentTarget as HTMLInputElement
+    const file = input.files?.[0]
+    input.value = ''
+    if (!file) return
+    status = 'Opening template…'
+    try {
+      const parsed = JSON.parse(await file.text()) as TemplateDoc
+      if (!parsed.size?.widthMm || !parsed.size?.heightMm || !Array.isArray(parsed.elements)) {
+        throw new Error('not an SLD template')
+      }
+      if (!parsed.id) parsed.id = `tpl_${Date.now().toString(36)}`
+      doc = normalizeWebLayout(parsed)
+      editorKey += 1
+      selectedTemplate = parsed.id
+      status = `Opened ${file.name}`
+      openOpen = false
+      scheduleAutosave()
+    } catch (error) {
+      status = `Open failed: ${(error as Error).message}`
+    }
+  }
+
+  function exportSld() {
+    const blob = new Blob([JSON.stringify(doc, null, 2)], { type: 'application/json' })
+    const url = URL.createObjectURL(blob)
+    const link = document.createElement('a')
+    link.href = url
+    link.download = `${(doc.name || 'label').replace(/[^\w.-]+/g, '-').toLowerCase()}.sld`
+    document.body.append(link)
+    link.click()
+    link.remove()
+    setTimeout(() => URL.revokeObjectURL(url), 1000)
+  }
+
+  const RECORD_LABEL_KEYS = ['customer', 'name', 'order_no', 'asset_tag', 'asset_name', 'code', 'id']
+
+  function recordValueText(value: unknown): string {
+    if (value === null || value === undefined) return ''
+    if (value instanceof Date) return String(normalizeImportedValue(value))
+    if (typeof value === 'object') return JSON.stringify(value)
+    return String(value)
+  }
+
+  function recordLabel(record: Record<string, unknown>, index: number): string {
+    const entries = Object.entries(record).filter(([, value]) => recordValueText(value).trim() !== '')
+    if (!entries.length) return `${index + 1}. Empty record`
+    const ordered: [string, unknown][] = []
+    const used = new Set<number>()
+    for (const preferred of RECORD_LABEL_KEYS) {
+      const position = entries.findIndex(([key]) => key.toLowerCase() === preferred)
+      if (position >= 0 && !used.has(position)) {
+        used.add(position)
+        ordered.push(entries[position])
+      }
+    }
+    entries.forEach((entry, position) => {
+      if (!used.has(position)) ordered.push(entry)
+    })
+    const summary = ordered.slice(0, 3).map(([, value]) => {
+      const text = recordValueText(value).replace(/\s+/g, ' ').trim()
+      return text.length > 34 ? `${text.slice(0, 31)}…` : text
+    }).join(' · ')
+    return `${index + 1}. ${summary}`
+  }
+
+  function normalizeImportedValue(value: unknown): unknown {
+    if (value instanceof Date && !Number.isNaN(value.getTime())) {
+      const year = value.getFullYear()
+      const month = String(value.getMonth() + 1).padStart(2, '0')
+      const day = String(value.getDate()).padStart(2, '0')
+      return `${year}-${month}-${day}`
+    }
+    return value
+  }
+
+  function normalizeImportedRows(rows: Record<string, unknown>[]): Record<string, unknown>[] {
+    return rows.map((row) => {
+      const next: Record<string, unknown> = {}
+      for (const [key, value] of Object.entries(row)) next[key] = normalizeImportedValue(value)
+      return next
+    })
+  }
+
+  async function importData(event: Event) {
+    const input = event.currentTarget as HTMLInputElement
+    const file = input.files?.[0]
+    input.value = ''
+    if (!file) return
+    status = 'Importing data…'
+    try {
+      let rows: Record<string, unknown>[] = []
+      let sheets: ExcelSheet[] = []
+      let sheetChoice = ''
+      const name = file.name.toLowerCase()
+      if (name.endsWith('.json')) {
+        const parsed = JSON.parse(await file.text()) as unknown
+        if (Array.isArray(parsed)) rows = parsed as Record<string, unknown>[]
+        else if (parsed && typeof parsed === 'object') {
+          const arrays = Object.values(parsed).filter(Array.isArray)
+          if (arrays.length === 1) rows = arrays[0] as Record<string, unknown>[]
+        }
+        rows = normalizeImportedRows(rows)
+      } else if (name.endsWith('.csv') || name.endsWith('.tsv')) {
+        const workbook = XLSX.read(await file.text(), { type: 'string', raw: true })
+        rows = XLSX.utils.sheet_to_json(workbook.Sheets[workbook.SheetNames[0]], { defval: '', raw: true }) as Record<string, unknown>[]
+        rows = normalizeImportedRows(rows)
+      } else {
+        const workbook = XLSX.read(await file.arrayBuffer(), { type: 'array', cellDates: true })
+        sheets = workbook.SheetNames.map((sheetName) => {
+          const rawRows = XLSX.utils.sheet_to_json(workbook.Sheets[sheetName], { defval: '', raw: true }) as Record<string, unknown>[]
+          return { name: sheetName, rows: normalizeImportedRows(rawRows) }
+        }).filter((sheet) => sheet.rows.length > 0)
+        if (!sheets.length) throw new Error('no records found')
+        sheetChoice = '0'
+        rows = sheets[0].rows
+      }
+      if (!Array.isArray(rows) || rows.length === 0) throw new Error('no records found')
+      const formatted = await formatRecordRows(rows, dataFormatSpecs)
+      rawRecords = rows
+      excelSheets = sheets
+      excelSheetChoice = sheetChoice
+      excelFileName = sheets.length > 0 ? file.name : ''
+      setRows(formatted)
+      records = getRows()
+      recordIndex = 0
+      scheduleAutosave()
+      status = sheets.length > 1
+        ? `Imported ${records.length} record(s) from ${file.name} · ${sheets[0].name}`
+        : `Imported ${records.length} record(s) from ${file.name}`
+    } catch (error) {
+      status = `Import failed: ${(error as Error).message}`
+    }
+  }
+
+  async function selectExcelSheet(choice: string) {
+    if (!excelSheets.length) return
+    let rows: Record<string, unknown>[] = []
+    let label = ''
+    if (choice === 'all') {
+      rows = excelSheets.flatMap((sheet) => sheet.rows)
+      label = 'all worksheets'
+    } else {
+      const sheet = excelSheets[Number(choice)]
+      if (!sheet) return
+      rows = sheet.rows
+      label = sheet.name
+    }
+    try {
+      const formatted = await formatRecordRows(rows, dataFormatSpecs)
+      rawRecords = rows
+      excelSheetChoice = choice
+      setRows(formatted)
+      records = getRows()
+      recordIndex = 0
+      scheduleAutosave()
+      status = `Loaded ${records.length} record(s) from ${excelFileName || 'Excel'} · ${label}`
+    } catch (error) {
+      status = `Worksheet format failed: ${(error as Error).message}`
+    }
+  }
+
+  function dataProfileBaseName(): string {
+    if (dataKind === 'sqlite') {
+      const parts = sqlitePath.split(/[\\/]+/).filter(Boolean)
+      return parts[parts.length - 1] || 'SQLite data'
+    }
+    return dataDatabaseLabel()
+  }
+
+  function dataDatabaseLabel(): string {
+    return (sqlDatabase || '').trim() || (sqlServer || '').trim() || 'SQL Server'
+  }
+
+  function uniqueDataProfileName(base: string): string {
+    const names = new Set(dataProfiles.map((profile) => profile.name.toLowerCase()))
+    if (!names.has(base.toLowerCase())) return base
+    let suffix = 2
+    while (names.has(`${base} (${suffix})`.toLowerCase())) suffix += 1
+    return `${base} (${suffix})`
+  }
+
+  function applyDataProfile(id: string): void {
+    dataProfileId = id
+    if (!id) {
+      try { localStorage.removeItem(LAST_DATA_PROFILE_KEY) } catch {}
+      dynamicStatus = 'New data source. Fill the connection fields, then Load via agent.'
+      return
+    }
+    const profile = dataProfiles.find((item) => item.id === id)
+    if (!profile) return
+    dataKind = profile.kind
+    sqlitePath = profile.path || 'test/sample.sqlite'
+    sqlServer = profile.server || '192.168.80.162:1433'
+    sqlDatabase = profile.database || ''
+    sqlUser = profile.user || ''
+    sqlPassword = ''
+    sqlEncrypt = profile.encrypt !== false
+    dataQuery = profile.query || ''
+    dataFormats = profile.formats || '{}'
+    dataFormatSpecs = parseDataFormats(dataFormats)
+    try { localStorage.setItem(LAST_DATA_PROFILE_KEY, profile.id) } catch {}
+    dynamicStatus = `Profile “${profile.name}” loaded. Enter the password if required, then Load via agent.`
+  }
+
+  function persistLoadedDataProfile(): DataProfile {
+    const existing = dataProfiles.find((item) => item.id === dataProfileId)
+    const profile: DataProfile = {
+      id: existing?.id || `dprof_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`,
+      name: existing?.name || uniqueDataProfileName(dataProfileBaseName()),
+      kind: dataKind === 'sqlserver' ? 'sqlserver' : 'sqlite',
+      path: sqlitePath,
+      server: sqlServer,
+      database: sqlDatabase,
+      user: sqlUser,
+      encrypt: sqlEncrypt,
+      query: dataQuery,
+      formats: dataFormats,
+    }
+    const next = existing
+      ? dataProfiles.map((item) => item.id === profile.id ? profile : item)
+      : [...dataProfiles, profile]
+    dataProfiles = next
+    dataProfileId = profile.id
+    writeDataProfiles(next)
+    try { localStorage.setItem(LAST_DATA_PROFILE_KEY, profile.id) } catch {}
+    return profile
+  }
+
+  function deleteDataProfile(): void {
+    const profile = dataProfiles.find((item) => item.id === dataProfileId)
+    if (!profile) return
+    if (!window.confirm(`Delete data source “${profile.name}”?`)) return
+    dataProfiles = dataProfiles.filter((item) => item.id !== profile.id)
+    dataProfileId = ''
+    writeDataProfiles(dataProfiles)
+    try { localStorage.removeItem(LAST_DATA_PROFILE_KEY) } catch {}
+    dynamicStatus = `Data source “${profile.name}” deleted.`
+  }
+
+  function openColumnFormatDialog(): void {
+    formatDraftSpecs = JSON.parse(JSON.stringify(dataFormatSpecs)) as Record<string, DataFormatSpec>
+    formatDraftJson = JSON.stringify(formatDraftSpecs, null, 2)
+    formatError = ''
+    formatOpen = true
+  }
+
+  function clearFormatDraft(): void {
+    formatDraftSpecs = {}
+    formatDraftJson = '{}'
+  }
+
+  function syncDraftJson(): void {
+    formatDraftJson = JSON.stringify(formatDraftSpecs, null, 2)
+  }
+
+  function formatSpec(column: string): DataFormatSpec {
+    return formatDraftSpecs[column] || {}
+  }
+
+  function updateFormat(column: string, patch: Partial<DataFormatSpec>): void {
+    formatDraftSpecs = { ...formatDraftSpecs, [column]: { ...(formatDraftSpecs[column] || {}), ...patch } }
+    syncDraftJson()
+  }
+
+  function updateFormatsText(raw: string): void {
+    formatDraftJson = raw
+    const parsed = parseDataFormatsOrNull(raw)
+    if (parsed) formatDraftSpecs = parsed
+  }
+
+  async function formatRecordRows(
+    rows: Record<string, unknown>[],
+    specs: Record<string, DataFormatSpec>,
+  ): Promise<Record<string, unknown>[]> {
+    if (!rows.length) return []
+    if (!specs || !Object.keys(specs).length) return rows.map((row) => ({ ...row }))
+    return await applyDataFormats(specs as Record<string, unknown>, rows)
+  }
+
+  async function applyColumnFormats(): Promise<void> {
+    formatBusy = true
+    formatError = ''
+    try {
+      const text = formatDraftJson.trim()
+      const parsed = text ? parseDataFormatsOrNull(text) : {}
+      if (!parsed) throw new Error('Formats must be a JSON object')
+      const formatted = await formatRecordRows(rawRecords, parsed)
+      dataFormatSpecs = parsed
+      dataFormats = JSON.stringify(parsed, null, 2)
+      formatDraftSpecs = JSON.parse(JSON.stringify(parsed)) as Record<string, DataFormatSpec>
+      formatDraftJson = JSON.stringify(parsed, null, 2)
+      if (rawRecords.length) {
+        setRows(formatted)
+        records = getRows()
+        if (recordIndex >= records.length) recordIndex = Math.max(0, records.length - 1)
+      }
+      scheduleAutosave()
+      formatOpen = false
+      status = `Applied column formats to ${formatted.length} record(s)`
+    } catch (error) {
+      formatError = (error as Error).message
+    } finally {
+      formatBusy = false
+    }
+  }
+
+  async function loadDynamicData() {
+    const token = localStorage.getItem('sld.agentToken')
+    if (!token) {
+      dynamicStatus = 'Pair the agent first'
+      return
+    }
+    dataBusy = true
+    dynamicStatus = 'Loading data via agent…'
+    try {
+      const body: Record<string, unknown> = {
+        kind: dataKind,
+        query: dataQuery,
+        formats: {},
+        limit: 1000,
+      }
+      if (dataKind === 'sqlite') {
+        body.path = sqlitePath
+      } else {
+        body.server = sqlServer
+        body.database = sqlDatabase
+        body.user = sqlUser
+        body.password = sqlPassword
+        body.encrypt = sqlEncrypt
+      }
+      const response = await fetch(`${AGENT_URL}/v1/data/query`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      })
+      const data = (await response.json()) as { rows?: Record<string, unknown>[]; error?: string; rowCount?: number }
+      if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`)
+      const rows = data.rows || []
+      if (!rows.length) throw new Error('query returned no rows')
+      const formatted = await formatRecordRows(rows, dataFormatSpecs)
+      rawRecords = rows
+      setRows(formatted)
+      records = getRows()
+      recordIndex = 0
+      excelSheets = []
+      excelSheetChoice = '0'
+      excelFileName = ''
+      scheduleAutosave()
+      const profile = persistLoadedDataProfile()
+      dynamicStatus = `Loaded ${rows.length} dynamic record(s) via agent · ${profile.name}`
+      status = dynamicStatus
+    } catch (error) {
+      dynamicStatus = `Dynamic data failed: ${(error as Error).message}`
+    } finally {
+      dataBusy = false
+    }
+  }
+
+  function templateFontFamilies(): Set<string> {
+    const families = new Set<string>()
+    const add = (family: unknown) => {
+      const value = String(family || '').trim().toLowerCase()
+      if (value) families.add(value)
+    }
+    for (const element of doc.elements) {
+      add(element.style?.fontFamily)
+      for (const run of element.runs || []) add(run.fontFamily)
+      for (const row of element.table?.rows || []) {
+        for (const cell of row.cells || []) add(cell.fontFamily)
+      }
+    }
+    return families
+  }
+
+  function arrayBufferToBase64(buffer: ArrayBuffer): string {
+    const bytes = new Uint8Array(buffer)
+    const chunk = 0x8000
+    let binary = ''
+    for (let index = 0; index < bytes.length; index += chunk) {
+      binary += String.fromCharCode(...bytes.subarray(index, index + chunk))
+    }
+    return btoa(binary)
+  }
+
+  async function syncAgentFonts(token: string): Promise<number> {
+    const families = templateFontFamilies()
+    if (!families.size) return 0
+    const custom = await listCustomFonts()
+    const needed = custom.filter((font) => families.has(font.family.trim().toLowerCase()))
+    if (!needed.length) return 0
+    const fonts = needed.map((font) => ({
+      family: font.family,
+      style: 'regular',
+      data: arrayBufferToBase64(font.data),
+    }))
+    const response = await fetch(`${AGENT_URL}/v1/fonts`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ fonts }),
+    })
+    const data = (await response.json().catch(() => ({}))) as { ok?: boolean; error?: string; count?: number }
+    if (!response.ok || !data.ok) throw new Error(data.error || `font sync HTTP ${response.status}`)
+    return Number.isFinite(Number(data.count)) ? Number(data.count) : fonts.length
+  }
+
+  async function printAllViaAgent() {
+    const token = localStorage.getItem('sld.agentToken')
+    if (!records.length) {
+      agentMessage = 'No records to print'
+      return
+    }
+    if (!token || !printerId) {
+      agentMessage = 'Pair the agent and choose a printer first'
+      return
+    }
+    let printed = 0
+    agentPrintBusy = true
+    agentMessage = 'Syncing custom fonts to agent…'
+    try {
+      const synced = await syncAgentFonts(token)
+      agentMessage = synced
+        ? `Synced ${synced} custom font(s); printing 1/${records.length} via agent…`
+        : `Printing 1/${records.length} via agent…`
+      for (let index = 0; index < records.length; index += 1) {
+        agentMessage = `Printing ${index + 1}/${records.length} via agent…`
+        const response = await fetch(`${AGENT_URL}/v1/print`, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ printer: printerId, template: doc, data: withCode(records[index], index), index, copies, darkness, speed }),
+        })
+        const data = (await response.json()) as { ok?: boolean; error?: string }
+        if (!response.ok || !data.ok) throw new Error(data.error || `HTTP ${response.status}`)
+        printed += 1
+      }
+      agentMessage = `Printed ${printed} record(s) via agent`
+    } catch (error) {
+      agentMessage = `Print all failed after ${printed} record(s): ${(error as Error).message}`
+    } finally {
+      agentPrintBusy = false
+    }
+  }
+
+  async function exportAllRecords() {
+    if (!records.length) {
+      status = 'No records to export'
+      return
+    }
+    exportBusy = true
+    status = `Exporting ${records.length} record(s)…`
+    try {
+      const result = await exportAllDocs(doc, records.map((record, index) => withCode(record, index)), batchFormat)
+      const url = URL.createObjectURL(result.blob)
+      const link = document.createElement('a')
+      link.href = url
+      link.download = result.filename
+      document.body.append(link)
+      link.click()
+      link.remove()
+      setTimeout(() => URL.revokeObjectURL(url), 1000)
+      status = `Exported ${records.length} record(s) as ${batchFormat.toUpperCase()}`
+    } catch (error) {
+      status = `Batch export failed: ${(error as Error).message}`
+    } finally {
+      exportBusy = false
+    }
+  }
+
+  function openSaveAs() {
+    saveAsName = doc.name || 'Untitled'
+    saveAsOpen = true
+  }
+
+  async function confirmSaveAs() {
+    doc = { ...doc, id: `tpl_${Date.now().toString(36)}`, name: saveAsName.trim() || 'Untitled' }
+    await saveTemplate()
+    saveAsOpen = false
+  }
+
+  function downloadBlob(blob: Blob, filename: string) {
+    const url = URL.createObjectURL(blob)
+    const link = document.createElement('a')
+    link.href = url
+    link.download = filename
+    document.body.append(link)
+    link.click()
+    link.remove()
+    setTimeout(() => URL.revokeObjectURL(url), 1000)
+  }
+
+  async function runExport() {
+    exportBusy = true
+    status = exportScope === 'all' ? `Exporting ${records.length} record(s)…` : 'Exporting current record…'
+    try {
+      const result = exportScope === 'all'
+        ? await exportAllDocs(doc, records.map((record, index) => withCode(record, index)), exportFormat)
+        : await exportDoc(doc, withCode(getRecord(recordIndex), recordIndex), exportFormat, recordIndex)
+      downloadBlob(result.blob, result.filename)
+      status = `Exported ${exportScope === 'all' ? `${records.length} record(s)` : 'current record'} as ${exportFormat.toUpperCase()}`
+      exportOpen = false
+    } catch (error) {
+      status = `Export failed: ${(error as Error).message}`
+    } finally {
+      exportBusy = false
+    }
+  }
+
+  function withCode(record: Record<string, unknown>, index: number): Record<string, unknown> {
+    const pattern = doc.code?.pattern?.trim()
+    if (!pattern) return record
+    return { ...record, code: resolveCodePattern(pattern, record, index, doc.code) }
+  }
+
+  async function browserPrint(scope: 'current' | 'all') {
+    if (printBusy) return
+    if (scope === 'all' && !records.length) {
+      status = 'No records to print'
+      return
+    }
+    printBusy = true
+    status = 'Preparing browser print…'
+    document.getElementById('sld-print-root')?.remove()
+    document.getElementById('sld-print-style')?.remove()
+    const urls: string[] = []
+    let printRoot: HTMLDivElement | null = null
+    let printStyle: HTMLStyleElement | null = null
+    try {
+      const settings = browserPrintSettings
+      const page = browserPageSize()
+      const paperWidthMm = Math.max(1, page.widthMm)
+      const paperHeightMm = Math.max(1, page.heightMm)
+      const imageWidthMm = Math.max(1, doc.size.widthMm)
+      const imageHeightMm = Math.max(1, doc.size.heightMm)
+      const exportDocSource = { ...doc, dpi: Number(settings.dpi) || 300 }
+      const marginTopMm = Math.max(0, Number(settings.marginTopMm) || 0)
+      const marginRightMm = Math.max(0, Number(settings.marginRightMm) || 0)
+      const marginBottomMm = Math.max(0, Number(settings.marginBottomMm) || 0)
+      const marginLeftMm = Math.max(0, Number(settings.marginLeftMm) || 0)
+      const contentWidthMm = Math.max(0.1, paperWidthMm - marginLeftMm - marginRightMm)
+      const contentHeightMm = Math.max(0.1, paperHeightMm - marginTopMm - marginBottomMm)
+      const imageXmm = Math.round((marginLeftMm + Math.max(0, (contentWidthMm - imageWidthMm) / 2)) * 1000) / 1000
+      const imageYmm = Math.round((marginTopMm + Math.max(0, (contentHeightMm - imageHeightMm) / 2)) * 1000) / 1000
+      const rows = scope === 'all' ? records : [getRecord(recordIndex)]
+      const useVectorPages = rows.length > 10
+      const pageMarkup: string[] = []
+      for (let index = 0; index < rows.length; index += 1) {
+        status = `Preparing browser print ${index + 1}/${rows.length}…`
+        const recordIndexForRow = scope === 'all' ? index : recordIndex
+        if (useVectorPages) {
+          const result = await exportDoc(exportDocSource, withCode(rows[index], recordIndexForRow), 'svg', recordIndexForRow)
+          const svgText = (await result.blob.text()).replace(/^<\?xml[^>]*>\s*/, '')
+          pageMarkup.push(`<div class="sld-print-page">${svgText}</div>`)
+        } else {
+          const result = await exportDoc(exportDocSource, withCode(rows[index], recordIndexForRow), 'png', recordIndexForRow)
+          urls.push(URL.createObjectURL(result.blob))
+        }
+        await new Promise<void>((resolve) => setTimeout(resolve, 0))
+      }
+      const widthMm = paperWidthMm
+      const heightMm = paperHeightMm
+      printRoot = document.createElement('div')
+      printRoot.id = 'sld-print-root'
+      printRoot.setAttribute('aria-hidden', 'true')
+      printRoot.innerHTML = useVectorPages
+        ? pageMarkup.join('')
+        : urls.map((url) => `<div class="sld-print-page"><img src="${url}" alt=""></div>`).join('')
+      printStyle = document.createElement('style')
+      printStyle.id = 'sld-print-style'
+      printStyle.textContent = `
+        #sld-print-root { position: fixed; left: -100000px; top: 0; display: block; visibility: hidden; pointer-events: none; }
+        @media print {
+          @page { size: ${widthMm}mm ${heightMm}mm; margin: 0; }
+          html, body { margin: 0 !important; padding: 0 !important; background: #fff !important; height: auto !important; min-height: 0 !important; overflow: visible !important; }
+          body > *:not(#sld-print-root) { display: none !important; }
+          #sld-print-root { position: static !important; left: auto !important; width: auto !important; height: auto !important; max-height: none !important; overflow: visible !important; visibility: visible !important; display: block !important; }
+          .sld-print-page { position: relative; display: block; width: ${widthMm}mm; height: ${heightMm}mm; overflow: hidden; page-break-after: always; break-after: page; }
+          .sld-print-page:last-child { page-break-after: auto; break-after: auto; }
+          .sld-print-page img, .sld-print-page > svg { position: absolute; left: ${imageXmm}mm; top: ${imageYmm}mm; display: block; width: ${imageWidthMm}mm; height: ${imageHeightMm}mm; object-fit: contain; }
+        }
+      `
+      document.head.append(printStyle)
+      document.body.append(printRoot)
+      const images = Array.from(printRoot.querySelectorAll('img'))
+      if (images.length > 0) status = 'Preparing browser print images 1/' + images.length + '…'
+      for (let index = 0; index < images.length; index += 1) {
+        status = `Preparing browser print images ${index + 1}/${images.length}…`
+        const image = images[index]
+        if (!(image.complete && image.naturalWidth > 0)) {
+          await new Promise<void>((resolve) => {
+            let settled = false
+            const finish = () => {
+              if (settled) return
+              settled = true
+              resolve()
+            }
+            image.onload = finish
+            image.onerror = finish
+            setTimeout(finish, 3000)
+            void image.decode().then(finish).catch(finish)
+          })
+        }
+        await new Promise<void>((resolve) => setTimeout(resolve, 0))
+      }
+      const cleanup = () => {
+        for (const url of urls) URL.revokeObjectURL(url)
+        printRoot?.remove()
+        printStyle?.remove()
+        printRoot = null
+        printStyle = null
+      }
+      window.addEventListener('afterprint', cleanup, { once: true })
+      setTimeout(cleanup, 120000)
+      window.print()
+      status = `Browser print: ${rows.length} record${rows.length === 1 ? '' : 's'} on ${widthMm} × ${heightMm} mm ${settings.dpi} dpi`
+    } catch (error) {
+      for (const url of urls) URL.revokeObjectURL(url)
+      printRoot?.remove()
+      printStyle?.remove()
+      status = `Browser print failed: ${(error as Error).message}`
+    } finally {
+      printBusy = false
+    }
+  }
+  function browserPageSize(): { widthMm: number; heightMm: number } {
+    const settings = browserPrintSettings
+    const preset = BROWSER_PAPER_SIZES[settings.paper]
+    const baseWidth = preset ? preset.widthMm : Number(settings.widthMm || 210)
+    const baseHeight = preset ? preset.heightMm : Number(settings.heightMm || 297)
+    const landscape = settings.orientation === 'landscape'
+    return landscape
+      ? { widthMm: Math.max(baseWidth, baseHeight), heightMm: Math.min(baseWidth, baseHeight) }
+      : { widthMm: Math.min(baseWidth, baseHeight), heightMm: Math.max(baseWidth, baseHeight) }
+  }
+
+  function browserPrintSummary(): string {
+    const size = browserPageSize()
+    const margins = [browserPrintSettings.marginTopMm, browserPrintSettings.marginRightMm, browserPrintSettings.marginBottomMm, browserPrintSettings.marginLeftMm]
+    const marginText = margins.some((value) => Number(value) > 0) ? ` · margins ${margins.join('/')} mm` : ''
+    return `${browserPrintSettings.paper} · ${browserPrintSettings.orientation} · ${size.widthMm} × ${size.heightMm} mm · ${browserPrintSettings.dpi} dpi${marginText}`
+  }
+
+  function setBrowserPaper(paper: string) {
+    browserPrintSettings.paper = paper
+    const preset = BROWSER_PAPER_SIZES[paper]
+    if (preset) {
+      browserPrintSettings.widthMm = preset.widthMm
+      browserPrintSettings.heightMm = preset.heightMm
+    }
+  }
+
+  $effect(() => {
+    localStorage.setItem('sld.browserPrint', JSON.stringify(browserPrintSettings))
+  })
+
+  function applyPrinterDefaults() {
+    const profile = selectedPrinter
+    if (!profile) return
+    if (profile.darkness !== undefined) darkness = Math.max(0, Math.min(30, Number(profile.darkness)))
+    if (profile.speed !== undefined) speed = Math.max(1, Math.min(14, Number(profile.speed)))
+  }
+
+  function selectPrinter(id: string) {
+    printerId = id
+    applyPrinterDefaults()
+  }
+
+  function blankPrinterDraft(): PrinterProfile {
+    if (agentPlatform === 'windows') {
+      return {
+        id: '', name: 'Windows printer queue', protocol: 'spool', language: 'zpl', mode: 'native',
+        address: '', dpi: 203, widthMm: 150, heightMm: 100,
+        darkness: 15, speed: 4, offsetXMm: 0, offsetYMm: 0,
+        mediaSensor: 'gap', gapMm: 2,
+      }
+    }
+    return {
+      id: '', name: 'Network label printer', protocol: 'tcp', language: 'zpl', mode: 'native',
+      address: '127.0.0.1:9100', dpi: 203, widthMm: 150, heightMm: 100,
+      darkness: 15, speed: 4, offsetXMm: 0, offsetYMm: 0,
+      mediaSensor: 'gap', gapMm: 2,
+    }
+  }
+
+  function openPrinterSettings(profile?: PrinterProfile | null) {
+    printerSettingsOpen = true
+    printerError = ''
+    printerMessage = ''
+    const chosen = profile || selectedPrinter || printers[0] || null
+    if (chosen) {
+      printerDraft = JSON.parse(JSON.stringify(chosen)) as PrinterProfile
+      printerIsNew = false
+    } else {
+      printerDraft = blankPrinterDraft()
+      printerIsNew = true
+    }
+    printerDpiCustom = printerDraft ? ![203, 300, 600].includes(Number(printerDraft.dpi || 0)) : false
+  }
+
+  function editPrinterDraft(id: string) {
+    const found = printers.find((profile) => profile.id === id)
+    if (!found) return
+    printerDraft = JSON.parse(JSON.stringify(found)) as PrinterProfile
+    if (printerDraft.protocol === 'spool' && printerDraft.address?.startsWith('spool:')) {
+      printerDraft.address = printerDraft.address.slice('spool:'.length)
+    }
+    printerIsNew = false
+    printerDpiCustom = ![203, 300, 600].includes(Number(printerDraft.dpi || 0))
+    printerError = ''
+    printerMessage = ''
+  }
+
+  function newPrinterDraft() {
+    printerDraft = blankPrinterDraft()
+    printerIsNew = true
+    printerDpiCustom = false
+    printerError = ''
+    printerMessage = ''
+  }
+
+  function resetPrinterDraft() {
+    if (!printerDraft) return
+    const base = blankPrinterDraft()
+    printerDraft = { ...base, id: printerDraft.id, name: printerDraft.name }
+    printerDpiCustom = false
+    printerMessage = 'Fields reset to defaults.'
+    printerError = ''
+  }
+
+  function setPrinterProtocol(protocol: string) {
+    if (!printerDraft) return
+    printerDraft.protocol = protocol
+    const previous = printerDraft.address || ''
+    if (protocol === 'tcp') {
+      if (!previous || previous.startsWith('spool:') || previous.startsWith('usb:') || previous.startsWith('file:')) printerDraft.address = '127.0.0.1:9100'
+    } else if (protocol === 'spool') {
+      printerDraft.address = ''
+    } else if (protocol === 'usb') {
+      if (!previous || !previous.startsWith('usb:') && !previous.startsWith('/dev/')) printerDraft.address = 'usb:/dev/usb/lp0'
+    } else if (protocol === 'file') {
+      if (!previous.startsWith('file:')) printerDraft.address = 'file:/tmp/sld-jobs'
+    }
+  }
+
+  function setPrinterLanguage(language: string) {
+    if (!printerDraft) return
+    printerDraft.language = language
+    printerDraft.mode = language === 'zpl-raster' ? 'raster' : 'native'
+  }
+
+  function printerSummary(profile: PrinterProfile | null): string {
+    if (!profile) return ''
+    const language = profile.language === 'tspl' ? 'TSPL' : profile.language === 'zpl-raster' ? 'ZPL raster' : 'ZPL'
+    const connection = profile.protocol === 'spool' ? 'spooler' : profile.protocol === 'usb' ? 'USB' : profile.protocol === 'file' ? 'file' : 'TCP'
+    return `${connection} · ${language} · ${profile.dpi || 203} dpi · ${profile.widthMm || 0} × ${profile.heightMm || 0} mm · dark ${profile.darkness ?? 15} · speed ${profile.speed ?? 4}`
+  }
+
+  async function agentJSON(path: string, body?: Record<string, unknown>): Promise<Record<string, unknown>> {
+    const token = localStorage.getItem('sld.agentToken')
+    if (!token) throw new Error('Pair the agent first')
+    const response = await fetch(`${AGENT_URL}${path}`, {
+      method: body ? 'POST' : 'GET',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: body ? JSON.stringify(body) : undefined,
+    })
+    const data = (await response.json().catch(() => ({}))) as Record<string, unknown>
+    if (!response.ok) throw new Error(String(data.error || `HTTP ${response.status}`))
+    return data
+  }
+
+  async function savePrinterSettings(): Promise<PrinterProfile | null> {
+    if (!printerDraft) return null
+    printerBusy = true
+    printerError = ''
+    printerMessage = ''
+    try {
+      if (!printerDraft.name.trim()) throw new Error('Display name is required')
+      if (Number(printerDraft.widthMm) < 10 || Number(printerDraft.heightMm) < 10) throw new Error('Paper size must be at least 10 mm')
+      if (printerDraft.protocol === 'spool' && !String(printerDraft.address || '').trim()) throw new Error('Windows printer queue name is required')
+      const data = await agentJSON('/v1/printers', { ...printerDraft })
+      const list = Array.isArray(data.printers) ? (data.printers as PrinterProfile[]) : []
+      printers = list
+      const saved = list.find((profile) => (printerDraft?.id && profile.id === printerDraft.id) || profile.name === printerDraft?.name) || null
+      if (saved) {
+        printerDraft = JSON.parse(JSON.stringify(saved)) as PrinterProfile
+        selectPrinter(saved.id)
+        printerIsNew = false
+      } else {
+        await checkAgent()
+      }
+      printerMessage = `Saved ${printerDraft?.name || 'printer'}.`
+      return saved
+    } catch (error) {
+      printerError = `Save failed: ${(error as Error).message}`
+      return null
+    } finally {
+      printerBusy = false
+    }
+  }
+
+  async function testPrinterSettings() {
+    if (!printerDraft) return
+    const saved = await savePrinterSettings()
+    if (!saved) return
+    printerBusy = true
+    printerError = ''
+    printerMessage = ''
+    try {
+      const data = await agentJSON('/v1/printers/test', { id: saved.id })
+      printerMessage = String(data.message || 'Connection OK.')
+    } catch (error) {
+      printerError = `Test failed: ${(error as Error).message}`
+    } finally {
+      printerBusy = false
+    }
+  }
+
+  async function makeDefaultPrinter() {
+    if (!printerDraft) return
+    const saved = printerIsNew ? await savePrinterSettings() : printerDraft
+    if (!saved?.id) return
+    printerBusy = true
+    printerError = ''
+    try {
+      const data = await agentJSON('/v1/printers/default', { id: saved.id })
+      printers = Array.isArray(data.printers) ? (data.printers as PrinterProfile[]) : printers
+      printerMessage = `${saved.name} is now the default printer.`
+    } catch (error) {
+      printerError = `Set default failed: ${(error as Error).message}`
+    } finally {
+      printerBusy = false
+    }
+  }
+
+  async function deletePrinterProfile() {
+    if (!printerDraft?.id) return
+    if (!window.confirm(`Delete printer “${printerDraft.name}”?`)) return
+    printerBusy = true
+    printerError = ''
+    try {
+      const data = await agentJSON('/v1/printers/delete', { id: printerDraft.id })
+      printers = Array.isArray(data.printers) ? (data.printers as PrinterProfile[]) : printers
+      const fallback = printers.find((profile) => profile.default) || printers[0]
+      printerId = fallback?.id || ''
+      applyPrinterDefaults()
+      openPrinterSettings(fallback || null)
+      printerMessage = 'Printer deleted.'
+    } catch (error) {
+      printerError = `Delete failed: ${(error as Error).message}`
+    } finally {
+      printerBusy = false
+    }
+  }
+
+  function openPrintModal(): void {
+    printOpen = true
+    void checkAgent()
+  }
+
+  function openAgentModal(): void {
+    agentOpen = true
+    void checkAgent()
+  }
+
+  function versionAtLeast(version: string, minimum: string): boolean {
+    const parse = (value: string) => value.split(/[^0-9]+/).filter(Boolean).slice(0, 3).map((part) => Number(part) || 0)
+    const have = parse(version)
+    const need = parse(minimum)
+    for (let index = 0; index < 3; index += 1) {
+      const a = have[index] || 0
+      const b = need[index] || 0
+      if (a > b) return true
+      if (a < b) return false
+    }
+    return true
+  }
+
+  async function checkAgent() {
+    const seq = ++agentCheckSeq
+    agentPaired = Boolean(localStorage.getItem('sld.agentToken'))
+    try {
+      const health = await fetch(`${AGENT_URL}/v1/health`).then((r) => r.json())
+      if (seq !== agentCheckSeq) return
+      if (!health?.ok) throw new Error('Agent is not ready')
+      agentOnline = true
+      agentPlatform = String(health.platform || '')
+      if (agentPaired) {
+        const token = localStorage.getItem('sld.agentToken') || ''
+        const response = await fetch(`${AGENT_URL}/v1/printers`, {
+          headers: { Authorization: `Bearer ${token}` },
+        })
+        if (seq !== agentCheckSeq) return
+        if (response.status === 401) {
+          localStorage.removeItem('sld.agentToken')
+          agentPaired = false
+          printers = []
+          agentMessage = 'Agent found. Pairing token expired.'
+          return
+        }
+        if (!response.ok) throw new Error(`printers HTTP ${response.status}`)
+        const data = (await response.json()) as { printers?: PrinterProfile[]; defaultId?: string }
+        if (seq !== agentCheckSeq) return
+        const nextPrinters = Array.isArray(data.printers) ? data.printers : []
+        if (JSON.stringify(nextPrinters) !== JSON.stringify(printers)) {
+          printers = nextPrinters
+        }
+        const current = printers.some((profile) => profile.id === printerId)
+        const nextId = current ? printerId : (data.defaultId || printers.find((profile) => profile.default)?.id || printers[0]?.id || '')
+        if (nextId !== printerId) {
+          printerId = nextId
+          applyPrinterDefaults()
+        }
+        const version = String(health.version || '?')
+        const nextMessage = versionAtLeast(version, '1.2.0')
+          ? `Agent v${version} connected · ${printers.length} printer(s)`
+          : `Agent v${version} connected · update agent for custom font sync · ${printers.length} printer(s)`
+        if (nextMessage !== agentMessage) agentMessage = nextMessage
+      } else {
+        const nextMessage = `Agent found (v${health.version || '?'}). Enter pairing code.`
+        if (nextMessage !== agentMessage) agentMessage = nextMessage
+      }
+    } catch {
+      if (seq !== agentCheckSeq) return
+      agentOnline = false
+      agentPlatform = ''
+      const nextMessage = agentPaired ? 'Agent offline at 127.0.0.1:17890' : 'Agent not found at 127.0.0.1:17890'
+      if (nextMessage !== agentMessage) agentMessage = nextMessage
+    }
+  }
+
+  async function pairAgent() {
+    try {
+      const response = await fetch(`${AGENT_URL}/v1/pair`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ code: pairCode.trim() }),
+      })
+      const data = (await response.json()) as { token?: string; error?: string }
+      if (!response.ok || !data.token) throw new Error(data.error || `HTTP ${response.status}`)
+      localStorage.setItem('sld.agentToken', data.token)
+      pairCode = ''
+      await checkAgent()
+    } catch (error) {
+      agentMessage = `Pairing failed: ${(error as Error).message}`
+    }
+  }
+
+  async function rotateAgentToken(): Promise<void> {
+    const token = localStorage.getItem('sld.agentToken')
+    if (!token) {
+      agentMessage = 'Pair the agent first'
+      return
+    }
+    if (!window.confirm('Rotate the agent token? Other browsers will need to pair again.')) return
+    try {
+      const response = await fetch(`${AGENT_URL}/v1/token/rotate`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: '{}',
+      })
+      const data = (await response.json().catch(() => ({}))) as { ok?: boolean; token?: string; error?: string }
+      if (!response.ok || !data.ok || !data.token) throw new Error(data.error || `HTTP ${response.status}`)
+      localStorage.setItem('sld.agentToken', data.token)
+      agentPaired = true
+      agentMessage = 'Agent token rotated.'
+    } catch (error) {
+      agentMessage = `Token rotation failed: ${(error as Error).message}`
+    }
+  }
+
+  function disconnectAgent() {
+    localStorage.removeItem('sld.agentToken')
+    agentPaired = false
+    printers = []
+    printerId = ''
+    agentMessage = 'Agent disconnected'
+  }
+
+  function confirmReset(detail: string): boolean {
+    return window.confirm(`Reset confirmation\n\n${detail}\n\nThis cannot be undone unless you downloaded a backup.`)
+  }
+
+  async function downloadBackup(): Promise<void> {
+    resetBusy = true
+    resetMessage = 'Preparing backup…'
+    try {
+      const savedTemplates = db
+        ? await dbRequest<TemplateDoc[]>('readonly', 'templates', (store) => store.getAll())
+        : []
+      let customFontMeta: Array<{ id: string; family: string; fileName: string; createdAt: number }> = []
+      try {
+        customFontMeta = (await listCustomFonts()).map(({ id, family, fileName, createdAt }) => ({ id, family, fileName, createdAt }))
+      } catch {}
+      const payload = {
+        app: 'Simple Label Designer Web Edition',
+        version: APP_VERSION,
+        exportedAt: new Date().toISOString(),
+        currentTemplate: JSON.parse(JSON.stringify(doc)),
+        rows: JSON.parse(JSON.stringify(records)),
+        rawRows: JSON.parse(JSON.stringify(rawRecords)),
+        formats: dataFormats,
+        templates: savedTemplates,
+        browserPrintSettings,
+        dataProfiles,
+        customFonts: customFontMeta,
+      }
+      const stamp = new Date().toISOString().replace(/[:.]/g, '-')
+      downloadBlob(new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' }), `sld-web-backup-${stamp}.json`)
+      resetMessage = 'Backup downloaded (templates, rows, print setup, data profiles; font binaries excluded).'
+    } catch (error) {
+      resetMessage = `Backup failed: ${(error as Error).message}`
+    } finally {
+      resetBusy = false
+    }
+  }
+
+  function resetPageSetup(): void {
+    if (!confirmReset('Reset browser print paper, orientation, DPI and margins to defaults?')) return
+    browserPrintSettings = defaultBrowserPrintSettings()
+    browserDpiCustom = false
+    try { localStorage.removeItem('sld.browserPrint') } catch {}
+    resetMessage = 'Page and print setup reset to defaults.'
+    status = resetMessage
+  }
+
+  function resetWorkspace(): void {
+    if (!confirmReset('Reset the current draft and loaded data to a blank label? Saved templates are kept.')) return
+    newTemplate()
+    resetMessage = 'Current workspace reset to a blank label.'
+    status = resetMessage
+  }
+
+  function resetStaticData(): void {
+    if (!confirmReset('Clear imported/static rows and saved data sources? The current label design is kept.')) return
+    setRows([])
+    records = []
+    rawRecords = []
+    recordIndex = 0
+    excelSheets = []
+    excelSheetChoice = '0'
+    excelFileName = ''
+    dataProfiles = []
+    dataProfileId = ''
+    dataFormats = '{}'
+    dataFormatSpecs = {}
+    formatDraftSpecs = {}
+    formatDraftJson = '{}'
+    sqlPassword = ''
+    dynamicStatus = ''
+    try {
+      localStorage.removeItem(DATA_PROFILES_KEY)
+      localStorage.removeItem(LAST_DATA_PROFILE_KEY)
+    } catch {}
+    scheduleAutosave()
+    resetMessage = 'Static rows and saved data sources cleared. Label design kept.'
+    status = resetMessage
+  }
+
+  async function resetSavedTemplates(): Promise<void> {
+    if (!canWriteStorage()) return
+    if (!db) {
+      resetMessage = 'IndexedDB is not ready.'
+      return
+    }
+    if (!confirmReset('Delete all saved templates? The current draft is kept.')) return
+    resetBusy = true
+    try {
+      await dbRequest('readwrite', 'templates', (store) => store.clear())
+      await refreshTemplates()
+      selectedTemplate = ''
+      resetMessage = 'All saved templates deleted. Current draft is unchanged.'
+      status = resetMessage
+    } catch (error) {
+      resetMessage = `Template reset failed: ${(error as Error).message}`
+    } finally {
+      resetBusy = false
+    }
+  }
+
+  async function resetCustomFonts(): Promise<void> {
+    if (!confirmReset('Remove all uploaded custom fonts from this browser?')) return
+    resetBusy = true
+    try {
+      await clearCustomFonts()
+      editorApi?.resetFonts?.()
+      resetMessage = 'Custom fonts removed.'
+      status = resetMessage
+    } catch (error) {
+      resetMessage = `Font reset failed: ${(error as Error).message}`
+    } finally {
+      resetBusy = false
+    }
+  }
+
+  function resetAgentPairing(): void {
+    if (!confirmReset('Remove this browser’s agent pairing token? Printer profiles stored on the agent are not deleted.')) return
+    disconnectAgent()
+    resetMessage = 'Agent pairing removed. Printer profiles on the agent are unchanged.'
+    status = resetMessage
+  }
+
+  async function resetOfflinePack(): Promise<void> {
+    if (!confirmReset('Remove the downloaded offline renderer and cached fonts? Help → Offline can download them again.')) return
+    resetBusy = true
+    try {
+      if ('caches' in window) await caches.delete('sld-pwa-offline-v1')
+      editorApi?.forgetOfflinePack?.()
+      resetMessage = 'Offline pack removed. Help → Offline can download it again.'
+      status = resetMessage
+    } catch (error) {
+      resetMessage = `Offline pack reset failed: ${(error as Error).message}`
+    } finally {
+      resetBusy = false
+    }
+  }
+
+  async function printViaAgent() {
+    const token = localStorage.getItem('sld.agentToken')
+    if (!token || !printerId) {
+      agentMessage = 'Pair the agent and choose a printer first'
+      return
+    }
+    agentPrintBusy = true
+    agentMessage = 'Syncing custom fonts to agent…'
+    try {
+      const synced = await syncAgentFonts(token)
+      agentMessage = synced ? `Synced ${synced} custom font(s); printing current record…` : 'Printing current record via agent…'
+      const response = await fetch(`${AGENT_URL}/v1/print`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ printer: printerId, template: doc, data: withCode(getRecord(recordIndex), recordIndex), index: recordIndex, copies, darkness, speed }),
+      })
+      const data = (await response.json()) as { ok?: boolean; error?: string; bytes?: number; jobId?: string }
+      if (!response.ok || !data.ok) throw new Error(data.error || `HTTP ${response.status}`)
+      agentMessage = `Printed ${data.bytes || 0} bytes · ${data.jobId || ''}`
+    } catch (error) {
+      agentMessage = `Print failed: ${(error as Error).message}`
+    } finally {
+      agentPrintBusy = false
+    }
+  }
+
+  function markUpdateAvailable(worker: ServiceWorker | null): void {
+    updateWorker = worker
+    updateReady = true
+    updateApplying = false
+  }
+
+  function onUpdateAvailable(event: Event): void {
+    const detail = (event as CustomEvent<{ worker?: ServiceWorker }>).detail
+    markUpdateAvailable(detail?.worker || null)
+  }
+
+  async function applyUpdate(): Promise<void> {
+    if (updateApplying) return
+    updateApplying = true
+    try {
+      let worker = updateWorker
+      if (!worker && 'serviceWorker' in navigator) {
+        const registration = await navigator.serviceWorker.getRegistration()
+        worker = registration?.waiting || null
+      }
+      if (worker) {
+        await new Promise<void>((resolve) => {
+          let settled = false
+          const finish = () => {
+            if (settled) return
+            settled = true
+            resolve()
+          }
+          navigator.serviceWorker.addEventListener('controllerchange', finish, { once: true })
+          worker?.postMessage({ type: 'SKIP_WAITING' })
+          setTimeout(finish, 1500)
+        })
+      }
+      window.location.reload()
+    } catch {
+      window.location.reload()
+    }
+  }
+
+  onMount(() => {
+    window.addEventListener('sld:update-ready', onUpdateAvailable)
+    const pending = (window as unknown as { __sldUpdateWorker?: ServiceWorker }).__sldUpdateWorker
+    if (pending) markUpdateAvailable(pending)
+    return () => window.removeEventListener('sld:update-ready', onUpdateAvailable)
+  })
+
+  onMount(() => {
+    const locks = (navigator as unknown as {
+      locks?: { request: (name: string, options: { ifAvailable?: boolean }, callback: (lock: unknown) => Promise<void> | void) => Promise<void> }
+    }).locks
+    if (!locks) return
+    void locks.request('sld-pwa-editor-write', { ifAvailable: true }, async (lock) => {
+      if (!lock) {
+        storageWritable = false
+        return
+      }
+      storageWritable = true
+      await new Promise<void>((resolve) => { releaseStorageLock = resolve })
+    })
+    return () => {
+      releaseStorageLock?.()
+      releaseStorageLock = null
+    }
+  })
+
+  onMount(() => {
+    if (typeof BroadcastChannel === 'undefined') return
+    const channel = new BroadcastChannel('sld-pwa-tabs')
+    const seen = new Map<string, number>()
+    const announce = (type: string) => channel.postMessage({ type, id: TAB_ID, ts: Date.now() })
+    const refresh = () => {
+      const now = Date.now()
+      for (const [id, timestamp] of seen) if (now - timestamp > 12000) seen.delete(id)
+      otherTabCount = seen.size
+    }
+    channel.onmessage = (event: MessageEvent<{ type?: string; id?: string }>) => {
+      const data = event.data
+      if (!data?.id || data.id === TAB_ID) return
+      seen.set(data.id, Date.now())
+      if (seen.size > otherTabCount) tabWarningDismissed = false
+      otherTabCount = seen.size
+      if (data.type === 'hello') announce('ping')
+    }
+    announce('hello')
+    const heartbeat = window.setInterval(() => {
+      refresh()
+      announce('ping')
+    }, 5000)
+    const bye = () => channel.postMessage({ type: 'bye', id: TAB_ID })
+    window.addEventListener('beforeunload', bye)
+    return () => {
+      window.clearInterval(heartbeat)
+      window.removeEventListener('beforeunload', bye)
+      bye()
+      channel.close()
+    }
+  })
+
+  onMount(async () => {
+    records = getRows()
+    try {
+      db = await openDB()
+      const saved = await dbRequest<{
+        template?: TemplateDoc
+        rows?: Record<string, unknown>[]
+        rawRows?: Record<string, unknown>[]
+        formats?: string
+        excel?: { fileName?: string; choice?: string; sheets?: ExcelSheet[] }
+      } | undefined>('readonly', 'state', (s) => s.get('editor-current'))
+      if (saved?.template?.elements) {
+        doc = normalizeWebLayout(saved.template)
+        editorKey += 1
+      }
+      if (typeof saved?.formats === 'string') {
+        dataFormats = saved.formats
+        dataFormatSpecs = parseDataFormats(saved.formats)
+      }
+      if (Array.isArray(saved?.rawRows)) rawRecords = saved.rawRows
+      else if (Array.isArray(saved?.rows)) rawRecords = saved.rows
+      if (Array.isArray(saved?.rows)) {
+        setRows(saved.rows)
+        records = getRows()
+        recordIndex = 0
+      }
+      if (saved?.excel && Array.isArray(saved.excel.sheets)) {
+        const restored = saved.excel.sheets.filter((sheet): sheet is ExcelSheet =>
+          !!sheet && typeof sheet.name === 'string' && Array.isArray(sheet.rows))
+        if (restored.length) {
+          excelSheets = restored
+          excelFileName = String(saved.excel.fileName || '')
+          const choice = String(saved.excel.choice || '0')
+          excelSheetChoice = choice === 'all' || (Number.isInteger(Number(choice)) && Number(choice) >= 0 && Number(choice) < restored.length) ? choice : '0'
+        }
+      }
+      await refreshTemplates()
+      dbReady = true
+      status = 'Storage ready'
+    } catch (error) {
+      status = `Storage unavailable: ${(error as Error).message}`
+    }
+    if (dataProfileId && dataProfiles.some((profile) => profile.id === dataProfileId)) applyDataProfile(dataProfileId)
+    if (agentPaired) void checkAgent()
+    setInterval(() => { if (agentPaired) void checkAgent() }, 5000)
+  })
+</script>
+
+<div class="app-shell">
+  {#if updateReady}
+    <div class="update-banner" role="status">
+      <span>New version available. Reload to apply it.</span>
+      <button type="button" class="btn primary small" onclick={applyUpdate} disabled={updateApplying}>{updateApplying ? 'Updating…' : 'Reload'}</button>
+      <button type="button" class="icon-btn" title="Later" onclick={() => (updateReady = false)}>×</button>
+    </div>
+  {/if}
+  {#if !storageWritable}
+    <div class="readonly-banner" role="status">
+      <span>This tab is view-only because another SLD tab is active. Changes here are not saved.</span>
+      <button type="button" class="btn small" onclick={() => window.location.reload()}>Reload</button>
+    </div>
+  {/if}
+  {#if otherTabCount > 0 && !tabWarningDismissed}
+    <div class="tab-banner" role="status">
+      <span>{otherTabCount} other SLD tab{otherTabCount === 1 ? '' : 's'} open. Changes in this tab can overwrite the other tab; close one tab or export a backup.</span>
+      <button type="button" class="btn small" onclick={() => (tabWarningDismissed = true)}>Dismiss</button>
+    </div>
+  {/if}
+  <header class="app-toolbar">
+    <div class="app-actions">
+      <button type="button" onclick={newTemplate}><Icon name="filePlus" size={14} /> New</button>
+      <button type="button" onclick={() => (openOpen = true)}><Icon name="folderOpen" size={14} /> Open</button>
+      <button type="button" onclick={saveTemplate}><Icon name="save" size={14} /> Save</button>
+      <button type="button" onclick={openSaveAs}><Icon name="saveAs" size={14} /> Save As</button>
+      <button type="button" onclick={() => { exportScope = 'current'; exportOpen = true }}><Icon name="download" size={14} /> Export</button>
+      <button type="button" onclick={() => editorApi?.openPreview()}><Icon name="eye" size={14} /> Preview</button>
+      <button type="button" onclick={openPrintModal}><Icon name="print" size={14} /> Print</button>
+      <span class="toolbar-divider"></span>
+      <button type="button" class="icon-action" title="Undo" onclick={() => editorApi?.undo()} disabled={!editorCaps.canUndo}><Icon name="undo" size={15} /></button>
+      <button type="button" class="icon-action" title="Redo" onclick={() => editorApi?.redo()} disabled={!editorCaps.canRedo}><Icon name="redo" size={15} /></button>
+      <button type="button" class="icon-action" title="Cut" onclick={() => editorApi?.cut()} disabled={!editorCaps.hasSelection}><Icon name="cut" size={15} /></button>
+      <button type="button" class="icon-action" title="Copy" onclick={() => editorApi?.copy()} disabled={!editorCaps.hasSelection}><Icon name="copy" size={15} /></button>
+      <button type="button" class="icon-action" title="Paste" onclick={() => editorApi?.paste()} disabled={!editorCaps.canPaste}><Icon name="paste" size={15} /></button>
+      <button type="button" class="icon-action" title="Duplicate" onclick={() => editorApi?.duplicate()} disabled={!editorCaps.hasSelection}><Icon name="duplicate" size={15} /></button>
+      <button type="button" class="icon-action" title="Delete" onclick={() => editorApi?.remove()} disabled={!editorCaps.hasSelection}><Icon name="trash" size={15} /></button>
+      <button type="button" onclick={() => (dataOpen = true)}><Icon name="connectors" size={14} /> Data</button>
+      <div class="app-utility">
+        <button type="button" class="icon-action" class:is-off={!leftPanelOpen} title={leftPanelOpen ? 'Hide objects panel' : 'Show objects panel'} onclick={() => (leftPanelOpen = !leftPanelOpen)}><Icon name="panelLeft" size={15} /></button>
+        <button type="button" class="icon-action" class:is-off={!rightPanelOpen} title={rightPanelOpen ? 'Hide properties panel' : 'Show properties panel'} onclick={() => (rightPanelOpen = !rightPanelOpen)}><Icon name="panelRight" size={15} /></button>
+        <span class="toolbar-divider"></span>
+        <button type="button" class="icon-action" title="Validate" onclick={() => editorApi?.openValidation()}><Icon name="audit" size={15} /></button>
+        <button type="button" class="icon-action" title="Setup" onclick={() => editorApi?.openSettings()}><Icon name="settings" size={15} /></button>
+        <button type="button" class="icon-action" title="Maximize" onclick={() => editorApi?.toggleFullscreen()}><Icon name="fullscreen" size={15} /></button>
+        <button type="button" class="icon-action" title="Agent" onclick={openAgentModal}><Icon name="agent" size={15} /></button>
+        <button type="button" class="icon-action" title="Help" onclick={() => editorApi?.openHelp()}><Icon name="help" size={15} /></button>
+        <button type="button" class="icon-action" title="About" onclick={() => (aboutOpen = true)}><Icon name="info" size={15} /></button>
+      </div>
+    </div>
+  </header>
+
+  <div class="editor-host">
+    {#key editorKey}
+      <KonvaEditor
+        {doc}
+        templateId={doc.id || 'local'}
+        permissions={['template.edit']}
+        leftPanelOpen={leftPanelOpen}
+        rightPanelOpen={rightPanelOpen}
+        {recordIndex}
+        recordCount={records.length}
+        dataRecords={records}
+        onrecordchange={(index) => { recordIndex = index }}
+        appStatus={status}
+        agentStatus={agentPaired ? 'Agent connected' : agentOnline ? 'Agent found' : 'Agent not configured'}
+        onready={(api) => { editorApi = api }}
+        oncapabilities={(caps) => { editorCaps = caps }}
+        onchange={onchange}
+        onthumbnail={() => {}}
+        onerror={(message) => { status = message }}
+      />
+    {/key}
+  </div>
+
+  <input bind:this={fileInput} type="file" accept=".sld,application/json" class="hidden-input" onchange={onFile} />
+  <input bind:this={dataInput} type="file" accept=".json,.csv,.tsv,.xlsx,.xls" class="hidden-input" onchange={importData} />
+
+  {#if openOpen}
+    <div class="modal-backdrop" onclick={() => (openOpen = false)}>
+      <div class="modal" onclick={(event) => event.stopPropagation()}>
+        <div class="modal-head">
+          <h2>Templates</h2>
+          <button type="button" class="icon-btn" onclick={() => (openOpen = false)}>×</button>
+        </div>
+        <div class="modal-body">
+          <div class="row">
+            <button type="button" class="btn primary" onclick={() => { newTemplate(); openOpen = false }}><Icon name="filePlus" size={14} /> New blank</button>
+            <button type="button" class="btn" onclick={openFile}><Icon name="folderOpen" size={14} /> Import .sld file…</button>
+            <span class="hint" style="margin-left:auto">{templates.length} saved</span>
+          </div>
+          <h3>Saved templates</h3>
+          {#if templates.length}
+            <div class="template-manager">
+              {#each templates as template (template.id)}
+                <div class="template-row">
+                  <div class="template-info">
+                    <strong>{template.name}</strong>
+                    <span>{template.widthMm || '?'} × {template.heightMm || '?'} mm · {template.objects} object{template.objects === 1 ? '' : 's'}</span>
+                  </div>
+                  <div class="template-actions">
+                    <button type="button" class="btn small primary" onclick={() => { void loadTemplate(template.id); openOpen = false }}>Open</button>
+                    <button type="button" class="btn small" onclick={() => duplicateTemplate(template.id)}>Duplicate</button>
+                    <button type="button" class="btn small" onclick={() => downloadTemplate(template.id)}>Export</button>
+                    <button type="button" class="btn small danger" onclick={() => deleteTemplate(template.id)}>Delete</button>
+                  </div>
+                </div>
+              {/each}
+            </div>
+          {:else}
+            <p class="hint">No saved templates yet. Save the current label or import a .sld file.</p>
+          {/if}
+        </div>
+      </div>
+    </div>
+  {/if}
+
+  {#if saveAsOpen}
+    <div class="modal-backdrop" onclick={() => (saveAsOpen = false)}>
+      <div class="modal" onclick={(event) => event.stopPropagation()}>
+        <div class="modal-head">
+          <h2>Save As</h2>
+          <button type="button" class="icon-btn" onclick={() => (saveAsOpen = false)}>×</button>
+        </div>
+        <div class="modal-body">
+          <label class="field">Template name<input bind:value={saveAsName} /></label>
+        </div>
+        <div class="modal-foot">
+          <button type="button" class="btn" onclick={() => (saveAsOpen = false)}>Cancel</button>
+          <button type="button" class="btn primary" onclick={confirmSaveAs}>Save As</button>
+        </div>
+      </div>
+    </div>
+  {/if}
+
+  {#if exportOpen}
+    <div class="modal-backdrop" onclick={() => (exportOpen = false)}>
+      <div class="modal" onclick={(event) => event.stopPropagation()}>
+        <div class="modal-head">
+          <h2>Export</h2>
+          <button type="button" class="icon-btn" onclick={() => (exportOpen = false)}>×</button>
+        </div>
+        <div class="modal-body">
+          <div class="grid2">
+            <label class="field">Records
+              <select bind:value={exportScope}>
+                <option value="current">Current record</option>
+                <option value="all">All records ({records.length})</option>
+              </select>
+            </label>
+            <label class="field">Format
+              <select bind:value={exportFormat}>
+                <option value="pdf">PDF</option>
+                <option value="png">PNG</option>
+                <option value="svg">SVG</option>
+                <option value="jpeg">JPEG</option>
+              </select>
+            </label>
+          </div>
+          <p class="hint">All-record PNG, SVG and JPEG exports are packaged as ZIP files.</p>
+          {#if exportFormat === 'pdf' || exportFormat === 'svg'}
+            <p class="hint">Vector output: text, shapes, barcodes and tables stay editable; embedded images remain raster at their source resolution.</p>
+          {/if}
+        </div>
+        <div class="modal-foot">
+          <button type="button" class="btn" onclick={() => (exportOpen = false)}>Cancel</button>
+          <button type="button" class="btn primary" onclick={runExport} disabled={exportBusy}>{exportBusy ? 'Exporting…' : 'Export'}</button>
+        </div>
+      </div>
+    </div>
+  {/if}
+
+  {#if printOpen}
+    <div class="modal-backdrop" onclick={() => (printOpen = false)}>
+      <div class="modal print-modal" onclick={(event) => event.stopPropagation()}>
+        <div class="modal-head">
+          <h2>Print</h2>
+          <button type="button" class="icon-btn" onclick={() => (printOpen = false)}>×</button>
+        </div>
+        <div class="modal-body">
+          <h3>Browser print</h3>
+          <p class="hint">Opens the normal browser print dialog. Works offline and needs no agent.</p>
+          <details class="print-page-setup">
+            <summary>Page setup · {browserPrintSummary()}</summary>
+            <div class="grid2">
+              <label class="field">Paper size
+                <select value={browserPrintSettings.paper} onchange={(event) => setBrowserPaper(event.currentTarget.value)}>
+                  <option value="A4">A4 · 210 × 297 mm</option>
+                  <option value="A5">A5 · 148 × 210 mm</option>
+                  <option value="Letter">Letter · 215.9 × 279.4 mm</option>
+                  <option value="4x6">4 × 6 in</option>
+                  <option value="Custom">Custom</option>
+                </select>
+              </label>
+              <label class="field">Orientation
+                <select value={browserPrintSettings.orientation} onchange={(event) => (browserPrintSettings.orientation = event.currentTarget.value as 'portrait' | 'landscape')}>
+                  <option value="portrait">Portrait</option>
+                  <option value="landscape">Landscape</option>
+                </select>
+              </label>
+            </div>
+            {#if browserPrintSettings.paper === 'Custom'}
+              <div class="grid2">
+                <label class="field">Paper width (mm)<input type="number" min="10" step="0.1" bind:value={browserPrintSettings.widthMm} /></label>
+                <label class="field">Paper height (mm)<input type="number" min="10" step="0.1" bind:value={browserPrintSettings.heightMm} /></label>
+              </div>
+            {/if}
+            <div class="grid2">
+              <label class="field">Resolution
+                <select value={browserDpiCustom || ![203, 300, 600].includes(Number(browserPrintSettings.dpi || 300)) ? 'custom' : String(browserPrintSettings.dpi || 300)} onchange={(event) => {
+                  const value = event.currentTarget.value
+                  if (value === 'custom') {
+                    browserDpiCustom = true
+                  } else {
+                    browserDpiCustom = false
+                    browserPrintSettings.dpi = Number(value)
+                  }
+                }}>
+                  <option value="203">203 dpi</option>
+                  <option value="300">300 dpi</option>
+                  <option value="600">600 dpi</option>
+                  <option value="custom">Custom…</option>
+                </select>
+              </label>
+              {#if browserDpiCustom}
+                <label class="field">Custom DPI (72–1200)<input type="number" min="72" max="1200" bind:value={browserPrintSettings.dpi} /></label>
+              {/if}
+            </div>
+            <div class="grid4">
+              <label class="field">Margin top (mm)<input type="number" min="0" step="0.1" bind:value={browserPrintSettings.marginTopMm} /></label>
+              <label class="field">Right (mm)<input type="number" min="0" step="0.1" bind:value={browserPrintSettings.marginRightMm} /></label>
+              <label class="field">Bottom (mm)<input type="number" min="0" step="0.1" bind:value={browserPrintSettings.marginBottomMm} /></label>
+              <label class="field">Left (mm)<input type="number" min="0" step="0.1" bind:value={browserPrintSettings.marginLeftMm} /></label>
+            </div>
+          </details>
+          <div class="print-browser-actions">
+            <button type="button" class="btn primary" onclick={() => browserPrint('current')} disabled={printBusy}>{printBusy ? 'Preparing…' : 'Print current'}</button>
+            <button type="button" class="btn" onclick={() => browserPrint('all')} disabled={printBusy}>{printBusy ? 'Preparing…' : `Print all (${records.length})`}</button>
+          </div>
+          <details class="optional-block" open={agentOnline || agentPaired}>
+            <summary>Print via SLD Agent <span class="optional-tag">Optional</span></summary>
+            <p class="hint">{agentMessage}</p>
+            {#if !agentOnline}
+              <p class="hint">Dedicated label printers require the optional local agent, running on demand. No service is needed.</p>
+              <a class="btn" href={agentDownload.href} target="_blank" rel="noopener noreferrer">{agentDownload.label}</a>
+              <p class="hint">Run <span class="mono">{agentDownload.command}</span> while printing, then refresh.</p>
+            {:else if !agentPaired}
+              <div class="row">
+                <input bind:value={pairCode} placeholder="Pairing code" inputmode="numeric" />
+                <button type="button" class="btn" onclick={pairAgent}>Pair agent</button>
+              </div>
+            {:else}
+              <div class="print-printer-row">
+                <label class="field">Printer
+                  <select value={printerId} onchange={(event) => selectPrinter(event.currentTarget.value)}>
+                    {#each printers as printer (printer.id)}
+                      <option value={printer.id}>{printer.name}{printer.default ? ' · default' : ''}</option>
+                    {/each}
+                  </select>
+                </label>
+                <button type="button" class="btn" onclick={checkAgent}>Refresh</button>
+              </div>
+              {#if selectedPrinter}
+                <p class="hint">{printerSummary(selectedPrinter)}</p>
+              {/if}
+              <div class="print-agent-controls">
+                <label class="print-copies-inline">Copies<input type="number" min="1" max="99" bind:value={copies} /></label>
+                <button type="button" class="btn" onclick={() => openPrinterSettings(selectedPrinter)}>Printer settings…</button>
+              </div>
+              <div class="print-agent-actions">
+                <button type="button" class="btn" onclick={printViaAgent} disabled={agentPrintBusy}>Agent print current</button>
+                <button type="button" class="btn" onclick={printAllViaAgent} disabled={agentPrintBusy}>{agentPrintBusy ? 'Printing…' : `Agent print all (${records.length})`}</button>
+              </div>
+            {/if}
+          </details>
+        </div>
+      </div>
+    </div>
+  {/if}
+
+  {#if agentOpen}
+    <div class="modal-backdrop" onclick={() => (agentOpen = false)}>
+      <div class="modal" onclick={(event) => event.stopPropagation()}>
+        <div class="modal-head">
+          <h2>Agent & printer</h2>
+          <button type="button" class="icon-btn" onclick={() => (agentOpen = false)}>×</button>
+        </div>
+        <div class="modal-body">
+          <p class="hint">{agentMessage}</p>
+          {#if !agentOnline}
+            <p class="hint">SLD Agent is optional and runs on demand. Start it only while printing; there is no Windows service or auto-start.</p>
+            <a class="btn" href={agentDownload.href} target="_blank" rel="noopener noreferrer">{agentDownload.label}</a>
+            <p class="hint">Already downloaded? Run <span class="mono">{agentDownload.command}</span>, then refresh.</p>
+          {:else if !agentPaired}
+            <div class="row">
+              <input bind:value={pairCode} placeholder="Pairing code" inputmode="numeric" />
+              <button type="button" class="btn primary" onclick={pairAgent}>Connect</button>
+            </div>
+          {:else}
+            <div class="row">
+              <button type="button" class="btn" onclick={disconnectAgent}>Disconnect</button>
+              <button type="button" class="btn" onclick={rotateAgentToken}>Rotate token</button>
+            </div>
+            <label class="field">Printer
+              <select value={printerId} onchange={(event) => selectPrinter(event.currentTarget.value)}>
+                {#each printers as printer (printer.id)}
+                  <option value={printer.id}>{printer.name}{printer.default ? ' · default' : ''}</option>
+                {/each}
+              </select>
+            </label>
+            {#if selectedPrinter}<p class="hint">{printerSummary(selectedPrinter)}</p>{/if}
+            <button type="button" class="btn" onclick={() => openPrinterSettings(selectedPrinter)}>Printer settings…</button>
+            <p class="hint">Paper size, media, connection and calibration are stored in the agent printer profile. The agent is on demand: close it when you are done printing.</p>
+          {/if}
+          <button type="button" class="btn small" onclick={checkAgent}>Refresh</button>
+        </div>
+      </div>
+    </div>
+  {/if}
+
+  {#if aboutOpen}
+    <div class="modal-backdrop" onclick={() => (aboutOpen = false)}>
+      <div class="modal about-modal" onclick={(event) => event.stopPropagation()}>
+        <div class="modal-head">
+          <div>
+            <h2>Simple Label Designer — Web Edition</h2>
+            <p class="hint" style="margin:3px 0 0">Version {APP_VERSION}</p>
+          </div>
+          <button type="button" class="icon-btn" onclick={() => (aboutOpen = false)}>×</button>
+        </div>
+        <div class="modal-body about-body">
+          <div class="about-row"><span>Product</span><strong>Simple Label Designer</strong></div>
+          <div class="about-row"><span>Edition</span><strong>Web Edition</strong></div>
+          <div class="about-row"><span>Version</span><strong>{APP_VERSION}</strong></div>
+          <div class="about-row"><span>Company</span><strong>CORESYSTEM VN</strong></div>
+          <div class="about-row"><span>Website</span><a href="https://coresystem.vn" target="_blank" rel="noopener noreferrer">https://coresystem.vn</a></div>
+          <div class="about-row"><span>Support</span><a href="mailto:support@coresystem.vn">support@coresystem.vn</a></div>
+          <div class="about-row"><span>Copyright</span><span>Copyright © 2026 CORESYSTEM VN</span></div>
+          <p class="hint">The full-featured desktop edition adds advanced importers, automation and desktop workflows.</p>
+        </div>
+        <div class="modal-foot">
+          <button type="button" class="btn" onclick={() => { aboutOpen = false; storageOpen = true; resetMessage = '' }}>Storage &amp; reset…</button>
+          <button type="button" class="btn primary" onclick={() => (aboutOpen = false)}>Close</button>
+        </div>
+      </div>
+    </div>
+  {/if}
+
+  {#if storageOpen}
+    <div class="modal-backdrop" onclick={() => (storageOpen = false)}>
+      <div class="modal storage-modal" onclick={(event) => event.stopPropagation()}>
+        <div class="modal-head">
+          <div>
+            <h2>Storage &amp; reset</h2>
+            <p class="hint" style="margin:3px 0 0">Scoped resets with confirmation. Download a backup first; there is no single reset-all.</p>
+          </div>
+          <button type="button" class="icon-btn" onclick={() => (storageOpen = false)}>×</button>
+        </div>
+        <div class="modal-body storage-body">
+          <div class="storage-row">
+            <div>
+              <strong>Backup local data</strong>
+              <p class="hint">Templates, current rows, page setup and data-source profiles as JSON. Custom font binaries and the offline pack are not included.</p>
+            </div>
+            <button type="button" class="btn primary" onclick={downloadBackup} disabled={resetBusy}>{resetBusy ? 'Working…' : 'Download backup'}</button>
+          </div>
+          <div class="storage-row">
+            <div>
+              <strong>Page &amp; print setup</strong>
+              <p class="hint">Reset browser-print paper, orientation, DPI and margins to A4 portrait, 300 dpi and zero margins.</p>
+            </div>
+            <button type="button" class="btn" onclick={resetPageSetup} disabled={resetBusy}>Reset page setup</button>
+          </div>
+          <div class="storage-row">
+            <div>
+              <strong>Current workspace</strong>
+              <p class="hint">Replace the current draft and loaded rows with a blank label. Saved templates stay.</p>
+            </div>
+            <button type="button" class="btn" onclick={resetWorkspace} disabled={resetBusy}>Reset workspace</button>
+          </div>
+          <div class="storage-row">
+            <div>
+              <strong>Static data &amp; data sources</strong>
+              <p class="hint">Clear imported/static rows and saved SQLite/SQL Server profiles. The label design stays.</p>
+            </div>
+            <button type="button" class="btn" onclick={resetStaticData} disabled={resetBusy}>Clear data</button>
+          </div>
+          <div class="storage-row">
+            <div>
+              <strong>Saved templates</strong>
+              <p class="hint">Delete all templates saved in IndexedDB. The current draft stays open.</p>
+            </div>
+            <button type="button" class="btn" onclick={resetSavedTemplates} disabled={resetBusy}>Delete templates</button>
+          </div>
+          <div class="storage-row">
+            <div>
+              <strong>Custom fonts</strong>
+              <p class="hint">Remove uploaded TTF/OTF fonts from this browser. Bundled and system fonts are unaffected.</p>
+            </div>
+            <button type="button" class="btn" onclick={resetCustomFonts} disabled={resetBusy}>Remove fonts</button>
+          </div>
+          <div class="storage-row">
+            <div>
+              <strong>Agent pairing</strong>
+              <p class="hint">Remove this browser’s pairing token. Printer profiles stored on the agent are not deleted.</p>
+            </div>
+            <button type="button" class="btn" onclick={resetAgentPairing} disabled={resetBusy}>Unpair agent</button>
+          </div>
+          <div class="storage-row">
+            <div>
+              <strong>Offline pack</strong>
+              <p class="hint">Remove cached WASM renderer and Latin fonts. Help → Offline can download them again.</p>
+            </div>
+            <button type="button" class="btn" onclick={resetOfflinePack} disabled={resetBusy}>Remove offline pack</button>
+          </div>
+          {#if resetMessage}<p class="hint storage-message">{resetMessage}</p>{/if}
+        </div>
+        <div class="modal-foot">
+          <button type="button" class="btn primary" onclick={() => (storageOpen = false)}>Close</button>
+        </div>
+      </div>
+    </div>
+  {/if}
+
+  {#if printerSettingsOpen}
+    <div class="modal-backdrop" onclick={() => (printerSettingsOpen = false)}>
+      <div class="modal printer-settings-modal" onclick={(event) => event.stopPropagation()}>
+        <div class="modal-head">
+          <div>
+            <h2>Printer settings</h2>
+            <p class="hint" style="margin:3px 0 0">Profiles are stored on the local agent. Web renders the label; the agent handles label-printer connection, media and calibration.</p>
+          </div>
+          <button type="button" class="icon-btn" onclick={() => (printerSettingsOpen = false)}>×</button>
+        </div>
+        <div class="modal-body printer-settings-body">
+          <aside class="printer-list">
+            <div class="printer-list-head">
+              <strong>Printers</strong>
+              <button type="button" class="btn small" onclick={newPrinterDraft}>+ New printer</button>
+            </div>
+            <div class="printer-list-items">
+              {#each printers as profile (profile.id)}
+                <button type="button" class="printer-list-item" class:active={printerDraft?.id === profile.id && !printerIsNew} onclick={() => editPrinterDraft(profile.id)}>
+                  <strong>{profile.name}</strong>
+                  <span>{printerSummary(profile)}</span>
+                  {#if profile.default}<em>default</em>{/if}
+                </button>
+              {/each}
+              {#if !printers.length}<p class="hint">No printers yet. Create one or refresh the agent.</p>{/if}
+            </div>
+          </aside>
+
+          <section class="printer-form">
+            {#if printerDraft}
+              <label class="field">Display name<input bind:value={printerDraft.name} placeholder="Zebra / TSC / USB printer" /></label>
+              <div class="grid3">
+                <label class="field">Paper width (mm)<input type="number" min="10" step="0.1" bind:value={printerDraft.widthMm} /></label>
+                <label class="field">Paper height (mm)<input type="number" min="10" step="0.1" bind:value={printerDraft.heightMm} /></label>
+                <label class="field">Resolution
+                  <select value={printerDpiCustom || ![203, 300, 600].includes(Number(printerDraft.dpi || 203)) ? 'custom' : String(printerDraft.dpi || 203)} onchange={(event) => {
+                    const value = event.currentTarget.value
+                    if (value === 'custom') {
+                      printerDpiCustom = true
+                    } else {
+                      printerDpiCustom = false
+                      printerDraft && (printerDraft.dpi = Number(value))
+                    }
+                  }}>
+                    <option value="203">203 dpi</option>
+                    <option value="300">300 dpi</option>
+                    <option value="600">600 dpi</option>
+                    <option value="custom">Custom…</option>
+                  </select>
+                </label>
+              </div>
+              {#if printerDpiCustom}
+                <label class="field">Custom DPI (72–1200)<input type="number" min="72" max="1200" bind:value={printerDraft.dpi} /></label>
+              {/if}
+              <div class="grid2">
+                <label class="field">Language
+                  <select value={printerDraft.language || 'zpl'} onchange={(event) => setPrinterLanguage(event.currentTarget.value)}>
+                    <option value="zpl">ZPL native</option>
+                    <option value="tspl">TSPL native</option>
+                    <option value="zpl-raster">ZPL raster (exact preview)</option>
+                  </select>
+                </label>
+                <label class="field">Connection
+                  <select value={printerDraft.protocol || 'tcp'} onchange={(event) => setPrinterProtocol(event.currentTarget.value)}>
+                    <option value="tcp">Network printer (TCP 9100)</option>
+                    {#if agentPlatform === 'windows'}
+                      <option value="spool">Windows printer queue (USB / shared)</option>
+                    {:else}
+                      <option value="usb">USB / parallel device (Linux)</option>
+                      <option value="file">File sink (testing)</option>
+                    {/if}
+                    {#if agentPlatform === 'windows' && printerDraft.protocol && !['tcp', 'spool'].includes(printerDraft.protocol)}
+                      <option value={printerDraft.protocol}>{printerDraft.protocol} (current)</option>
+                    {/if}
+                  </select>
+                </label>
+              </div>
+              <div class="grid2">
+                <label class="field">Darkness (0–30)<input type="number" min="0" max="30" bind:value={printerDraft.darkness} /></label>
+                <label class="field">Speed (1–14)<input type="number" min="1" max="14" bind:value={printerDraft.speed} /></label>
+              </div>
+              <label class="field">{printerDraft.protocol === 'spool' ? 'Printer queue name' : 'Connection / address'}
+                <input bind:value={printerDraft.address} placeholder={printerDraft.protocol === 'file' ? 'file:/tmp/sld-jobs' : printerDraft.protocol === 'spool' ? 'e.g. Zebra ZD230' : printerDraft.protocol === 'usb' ? 'usb:/dev/usb/lp0' : '192.168.1.50:9100'} />
+              </label>
+              <div class="grid3">
+                <label class="field">Offset X (mm)<input type="number" step="0.1" bind:value={printerDraft.offsetXMm} /></label>
+                <label class="field">Offset Y (mm)<input type="number" step="0.1" bind:value={printerDraft.offsetYMm} /></label>
+                <label class="field">Gap / mark (mm)<input type="number" min="0" step="0.1" bind:value={printerDraft.gapMm} /></label>
+              </div>
+              <label class="field">Media sensor
+                <select value={printerDraft.mediaSensor || 'gap'} onchange={(event) => printerDraft && (printerDraft.mediaSensor = event.currentTarget.value)}>
+                  <option value="gap">Gap between labels</option>
+                  <option value="continuous">Continuous media</option>
+                  <option value="mark">Black mark</option>
+                </select>
+              </label>
+              <div class="printer-summary">{printerSummary(printerDraft)}</div>
+              {#if printerMessage}<p class="hint printer-ok">{printerMessage}</p>{/if}
+              {#if printerError}<div class="error-box">{printerError}</div>{/if}
+              <div class="printer-actions">
+                <button type="button" class="btn primary" onclick={savePrinterSettings} disabled={printerBusy}>{printerBusy ? 'Saving…' : 'Save'}</button>
+                <button type="button" class="btn" onclick={testPrinterSettings} disabled={printerBusy}>Test connection</button>
+                <button type="button" class="btn" onclick={resetPrinterDraft} disabled={printerBusy}>Reset defaults</button>
+                <button type="button" class="btn" onclick={makeDefaultPrinter} disabled={printerBusy}>Set default</button>
+                {#if !printerIsNew && printerDraft.id}
+                  <button type="button" class="btn danger" onclick={deletePrinterProfile} disabled={printerBusy}>Delete</button>
+                {/if}
+              </div>
+            {/if}
+          </section>
+        </div>
+        <div class="modal-foot">
+          <button type="button" class="btn" onclick={() => (printerSettingsOpen = false)}>Close</button>
+        </div>
+      </div>
+    </div>
+  {/if}
+
+  {#if dataOpen}
+    <div class="modal-backdrop" onclick={() => (dataOpen = false)}>
+      <div class="modal wide" onclick={(event) => event.stopPropagation()}>
+        <div class="modal-head">
+          <h2>Data</h2>
+          <button type="button" class="icon-btn" onclick={() => (dataOpen = false)}>×</button>
+        </div>
+        <div class="modal-body">
+          <h3>Static data</h3>
+          <div class="row spread">
+            <button type="button" class="btn" onclick={() => dataInput?.click()}>Import JSON / CSV / Excel</button>
+            <span class="hint">{records.length} record(s)</span>
+          </div>
+          <p class="hint">JSON, CSV, TSV and Excel work offline and are stored locally in this browser. No agent required. Multi-sheet Excel workbooks let you choose a worksheet or combine all worksheets.</p>
+          {#if excelSheets.length}
+            <p class="hint">Excel source: <span class="mono">{excelFileName || 'workbook'}</span> · {excelSheetChoice === 'all' ? 'all worksheets' : (excelSheets[Number(excelSheetChoice)]?.name || 'sheet')}</p>
+          {/if}
+          {#if excelSheets.length > 1}
+            <label class="field">Worksheet
+              <select value={excelSheetChoice} onchange={(event) => selectExcelSheet(event.currentTarget.value)}>
+                {#each excelSheets as sheet, index (sheet.name)}
+                  <option value={String(index)}>{sheet.name} ({sheet.rows.length})</option>
+                {/each}
+                <option value="all">All worksheets ({excelTotalRows})</option>
+              </select>
+            </label>
+          {/if}
+          <div class="data-preview-row">
+            <label class="field">Preview record
+              <select bind:value={recordIndex}>
+                {#each records as record, index (index)}
+                  <option value={index}>{recordLabel(record, index)}</option>
+                {/each}
+              </select>
+            </label>
+            <button type="button" class="btn" onclick={openColumnFormatDialog}>Column format</button>
+          </div>
+          {#if records[recordIndex]}
+            <div class="data-record-preview" aria-label="Selected record data">
+              {#each Object.entries(records[recordIndex]).slice(0, 12) as [key, value]}
+                <span title={`${key}: ${recordValueText(value)}`}><strong>{key}</strong>{recordValueText(value) || '—'}</span>
+              {/each}
+              {#if Object.keys(records[recordIndex]).length > 12}
+                <span class="more">+{Object.keys(records[recordIndex]).length - 12} more</span>
+              {/if}
+            </div>
+          {/if}
+
+          <details class="optional-block" open={agentPaired}>
+            <summary>Dynamic data — SQLite / SQL Server <span class="optional-tag">Optional</span></summary>
+            <fieldset class="agent-fieldset" disabled={!agentPaired}>
+              <p class="hint">
+                Dynamic queries require the optional local agent. Static imports and Column format above work without it.
+              </p>
+              <div class="data-profile-row">
+                <label class="field">Saved data source
+                  <select value={dataProfileId} onchange={(event) => applyDataProfile(event.currentTarget.value)}>
+                    <option value="">New / unsaved</option>
+                    {#each dataProfiles as profile (profile.id)}
+                      <option value={profile.id}>{profile.name} · {profile.kind === 'sqlserver' ? 'SQL Server' : 'SQLite'}</option>
+                    {/each}
+                  </select>
+                </label>
+                {#if dataProfileId}
+                  <button type="button" class="btn" onclick={deleteDataProfile}>Delete</button>
+                {/if}
+              </div>
+              <p class="hint">Profiles store connection fields, query and formats in this browser. Passwords are never stored.</p>
+              <div class="grid2">
+                <label class="field">Source
+                  <select bind:value={dataKind}>
+                    <option value="sqlite">SQLite</option>
+                    <option value="sqlserver">SQL Server</option>
+                  </select>
+                </label>
+                {#if dataKind === 'sqlite'}
+                  <label class="field">SQLite path<input bind:value={sqlitePath} placeholder="test/sample.sqlite" /></label>
+                {:else}
+                  <label class="field">Server<input bind:value={sqlServer} placeholder="host:1433" /></label>
+                  <label class="field">Database<input bind:value={sqlDatabase} /></label>
+                  <label class="field">User<input bind:value={sqlUser} /></label>
+                  <label class="field">Password<input type="password" bind:value={sqlPassword} /></label>
+                  <label class="field check"><input type="checkbox" bind:checked={sqlEncrypt} /> Encrypt</label>
+                {/if}
+              </div>
+              <label class="field">Query<textarea bind:value={dataQuery} rows="3"></textarea></label>
+              <button type="button" class="btn primary" onclick={loadDynamicData} disabled={dataBusy}>{dataBusy ? 'Loading…' : 'Load via agent'}</button>
+              <p class="hint">{dynamicStatus}</p>
+            </fieldset>
+            {#if !agentPaired}
+              <button type="button" class="btn small" onclick={() => { dataOpen = false; openPrintModal() }}>Connect agent…</button>
+            {/if}
+          </details>
+        </div>
+        <div class="modal-foot">
+          <button type="button" class="btn" onclick={() => { dataOpen = false; editorApi?.openDataPanel() }}>Bind fields</button>
+          <button type="button" class="btn" onclick={() => (dataOpen = false)}>Close</button>
+        </div>
+      </div>
+    </div>
+  {/if}
+
+  {#if formatOpen}
+    <div class="modal-backdrop" onclick={() => (formatOpen = false)}>
+      <div class="modal column-format-modal" onclick={(event) => event.stopPropagation()}>
+        <div class="modal-head">
+          <div>
+            <h2>Column format</h2>
+            <p class="hint" style="margin:3px 0 0">Format static and agent-loaded columns in this browser. Click Apply to update the current records.</p>
+          </div>
+          <button type="button" class="icon-btn" onclick={() => (formatOpen = false)}>×</button>
+        </div>
+        <div class="modal-body">
+          <div class="data-format-editor">
+            <div class="row spread">
+              <span class="section-title">Columns</span>
+              <span class="hint">{formatColumns.length} column(s)</span>
+            </div>
+            {#if formatColumns.length}
+              <div class="data-format-list">
+                {#each formatColumns as column (column)}
+                  {@const spec = formatSpec(column)}
+                  <div class="data-format-row">
+                    <strong class="mono data-format-name" title={column}>{column}</strong>
+                    <label class="mini-field">Type
+                      <select value={spec.type || 'string'} onchange={(event) => updateFormat(column, { type: event.currentTarget.value })}>
+                        <option value="string">Text</option>
+                        <option value="number">Number</option>
+                        <option value="date">Date</option>
+                        <option value="boolean">Boolean</option>
+                      </select>
+                    </label>
+                    {#if !spec.type || spec.type === 'string'}
+                      <label class="mini-field">Case
+                        <select value={spec.case || ''} onchange={(event) => updateFormat(column, { case: event.currentTarget.value })}>
+                          <option value="">Keep</option>
+                          <option value="upper">UPPER</option>
+                          <option value="lower">lower</option>
+                          <option value="title">Title</option>
+                        </select>
+                      </label>
+                      <label class="mini-check"><input type="checkbox" checked={!!spec.trim} onchange={(event) => updateFormat(column, { trim: event.currentTarget.checked })} /> Trim</label>
+                    {:else if spec.type === 'number'}
+                      <label class="mini-field">Decimals
+                        <input type="number" min="0" max="10" placeholder="auto" value={spec.decimals ?? ''} oninput={(event) => updateFormat(column, { decimals: event.currentTarget.value === '' ? undefined : Number(event.currentTarget.value) })} />
+                      </label>
+                      <label class="mini-check"><input type="checkbox" checked={!!spec.thousands} onchange={(event) => updateFormat(column, { thousands: event.currentTarget.checked })} /> 1000s</label>
+                    {:else if spec.type === 'date'}
+                      <label class="mini-field">Input
+                        <select value={spec.dateInput || 'date'} onchange={(event) => updateFormat(column, { dateInput: event.currentTarget.value })}>
+                          <option value="date">YYYY-MM-DD</option>
+                          <option value="iso">ISO / RFC3339</option>
+                          <option value="datetime">Datetime</option>
+                          <option value="unix">Unix</option>
+                        </select>
+                      </label>
+                      <label class="mini-field">Layout
+                        <input value={spec.dateFormat || ''} placeholder="2006-01-02" oninput={(event) => updateFormat(column, { dateFormat: event.currentTarget.value })} />
+                      </label>
+                    {:else if spec.type === 'boolean'}
+                      <label class="mini-field">True label
+                        <input value={spec.trueLabel || ''} placeholder="Yes" oninput={(event) => updateFormat(column, { trueLabel: event.currentTarget.value })} />
+                      </label>
+                      <label class="mini-field">False label
+                        <input value={spec.falseLabel || ''} placeholder="No" oninput={(event) => updateFormat(column, { falseLabel: event.currentTarget.value })} />
+                      </label>
+                    {/if}
+                    <label class="mini-field">Prefix
+                      <input value={spec.prefix || ''} placeholder="—" oninput={(event) => updateFormat(column, { prefix: event.currentTarget.value })} />
+                    </label>
+                    <label class="mini-field">Suffix
+                      <input value={spec.suffix || ''} placeholder="—" oninput={(event) => updateFormat(column, { suffix: event.currentTarget.value })} />
+                    </label>
+                  </div>
+                {/each}
+              </div>
+            {:else}
+              <p class="hint">Import or load data first to list columns, or edit Advanced JSON.</p>
+            {/if}
+            <details class="data-format-advanced">
+              <summary>Advanced formats JSON</summary>
+              <textarea rows="6" value={formatDraftJson} oninput={(event) => updateFormatsText(event.currentTarget.value)}></textarea>
+            </details>
+            <p class="hint">Formats are stored with the current workspace and applied to static and dynamic rows, Preview, Export and print.</p>
+          </div>
+          {#if formatError}<div class="error-box">{formatError}</div>{/if}
+        </div>
+        <div class="modal-foot">
+          <button type="button" class="btn" onclick={clearFormatDraft} disabled={formatBusy}>Clear formats</button>
+          <button type="button" class="btn" onclick={() => (formatOpen = false)} disabled={formatBusy}>Cancel</button>
+          <button type="button" class="btn primary" onclick={applyColumnFormats} disabled={formatBusy}>{formatBusy ? 'Applying…' : 'Apply'}</button>
+        </div>
+      </div>
+    </div>
+  {/if}
+</div>
+
+<style>
+  :global(html, body, #app) { height: 100%; margin: 0; }
+  .app-shell { height: 100%; display: flex; flex-direction: column; background: #eef2f7; font: 13px/1.4 "Noto Sans", ui-sans-serif, system-ui, sans-serif; color: #0f172a; }
+  .update-banner { display: flex; align-items: center; gap: 8px; padding: 5px 12px; background: #ecfdf5; border-bottom: 1px solid #99f6e4; color: #0f766e; font-size: 11.5px; font-weight: 600; }
+  .update-banner span { flex: 1; }
+  .update-banner .btn { padding: 4px 9px; }
+  .update-banner .icon-btn { font-size: 16px; color: #0f766e; }
+  .tab-banner { display: flex; align-items: center; gap: 8px; padding: 5px 12px; background: #fffbeb; border-bottom: 1px solid #fde68a; color: #92400e; font-size: 11.5px; font-weight: 600; }
+  .tab-banner span { flex: 1; }
+  .tab-banner .btn { padding: 4px 9px; background: #fff; }
+  .readonly-banner { display: flex; align-items: center; gap: 8px; padding: 5px 12px; background: #fef2f2; border-bottom: 1px solid #fecaca; color: #b91c1c; font-size: 11.5px; font-weight: 600; }
+  .readonly-banner span { flex: 1; }
+  .readonly-banner .btn { padding: 4px 9px; background: #fff; }
+  .app-toolbar {
+    display: flex; align-items: center; gap: 14px; padding: 7px 12px; background: #fff;
+    border-bottom: 1px solid #dbe3ec; min-height: 48px;
+  }
+  .app-actions { display: flex; align-items: center; gap: 3px; flex-wrap: nowrap; overflow-x: auto; flex: 1; }
+  .app-actions::-webkit-scrollbar { height: 0; }
+  .app-actions button {
+    font: inherit; border: 1px solid transparent; border-radius: 6px; padding: 6px 8px;
+    background: transparent; color: #0f172a; cursor: pointer; white-space: nowrap;
+    display: inline-flex; align-items: center; gap: 6px; line-height: 1;
+  }
+  .app-actions button :global(svg) { display: block; }
+  .app-actions button:hover { background: #f1f5f9; border-color: #dbe3ec; }
+  .app-actions button:disabled { opacity: .35; cursor: default; background: transparent; border-color: transparent; }
+  .app-actions button:disabled:hover { background: transparent; border-color: transparent; }
+  .app-actions .icon-action { padding: 6px; }
+  .app-actions .icon-action.is-off { color: #94a3b8; opacity: .7; }
+  .toolbar-divider { width: 1px; height: 22px; background: #dbe3ec; margin: 0 3px; }
+  .app-utility { display: flex; align-items: center; gap: 2px; margin-left: auto; padding-left: 8px; }
+  .editor-host { flex: 1; min-height: 0; }
+  .hidden-input { display: none; }
+
+  .modal-backdrop { position: fixed; inset: 0; background: rgba(15, 23, 42, 0.38); display: grid; place-items: center; z-index: 1000; padding: 20px; }
+  .modal { width: min(520px, 100%); max-height: calc(100vh - 40px); overflow: auto; background: #fff; border-radius: 12px; box-shadow: 0 24px 70px rgba(15, 23, 42, 0.25); }
+  .modal.wide { width: min(820px, 100%); }
+  .modal-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 14px 16px; border-bottom: 1px solid #e2e8f0; }
+  .modal-head h2 { margin: 0; font-size: 15px; }
+  .modal-body { padding: 16px; display: grid; gap: 12px; }
+  .modal-body h3 { margin: 4px 0 0; font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: #64748b; }
+  .modal-foot { display: flex; justify-content: flex-end; gap: 8px; padding: 12px 16px; border-top: 1px solid #e2e8f0; }
+  .icon-btn { border: 0; background: transparent; font-size: 20px; line-height: 1; color: #64748b; cursor: pointer; }
+  .btn { font: inherit; border: 1px solid #cbd5e1; border-radius: 6px; padding: 7px 11px; background: #fff; color: #0f172a; cursor: pointer; }
+  .btn:hover { background: #f8fafc; }
+  .btn.primary { background: var(--brand); border-color: var(--brand); color: #fff; }
+  .btn.small { padding: 5px 8px; font-size: 11px; }
+  .btn:disabled { opacity: .5; cursor: not-allowed; }
+  .row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .spread { justify-content: space-between; }
+  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .grid3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+  .field { display: grid; gap: 4px; font-size: 11px; color: #475569; font-weight: 600; }
+  .field.check { display: flex; align-items: center; gap: 6px; font-weight: 500; }
+  .field input, .field select, .field textarea, .row input {
+    font: inherit; font-weight: 400; border: 1px solid #cbd5e1; border-radius: 6px; padding: 7px 9px; background: #fff; color: #0f172a; min-width: 0;
+  }
+  .field textarea { resize: vertical; }
+  .hint { margin: 0; color: #64748b; font-size: 11px; line-height: 1.5; }
+  .template-manager { display: flex; flex-direction: column; gap: 6px; max-height: 360px; overflow: auto; }
+  .template-row { display: flex; align-items: center; gap: 10px; padding: 9px 10px; border: 1px solid #dbe3ec; border-radius: 8px; background: #fff; }
+  .template-info { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
+  .template-info strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12.5px; }
+  .template-info span { color: #64748b; font-size: 11px; }
+  .template-actions { display: flex; gap: 4px; flex: 0 0 auto; }
+  .template-actions .btn { padding: 4px 8px; font-size: 11px; }
+  .data-profile-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; align-items: end; }
+  .data-preview-row { display: flex; align-items: end; gap: 8px; }
+  .data-preview-row .field { flex: 1; min-width: 0; }
+  .column-format-modal { width: min(900px, calc(100vw - 32px)); }
+  .data-format-editor { border: 1px solid #dbe3ec; border-radius: 8px; background: #fbfcfe; padding: 8px; display: flex; flex-direction: column; gap: 6px; }
+  .data-format-list { display: flex; flex-direction: column; gap: 4px; max-height: 280px; overflow: auto; }
+  .data-format-row { display: flex; flex-wrap: wrap; align-items: end; gap: 6px; padding: 5px 6px; border: 1px solid #eef2f7; border-radius: 6px; background: #fff; }
+  .data-format-name { flex: 0 0 112px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; }
+  .mini-field { display: flex; flex-direction: column; gap: 2px; color: #64748b; font-size: 9.5px; font-weight: 700; letter-spacing: .03em; text-transform: uppercase; }
+  .mini-field input, .mini-field select { height: 25px; min-width: 68px; padding: 2px 5px; border: 1px solid #cbd5e1; border-radius: 5px; background: #fff; color: #0f172a; font: 11px/1.2 "Noto Sans", ui-sans-serif, sans-serif; }
+  .mini-check { display: inline-flex; align-items: center; gap: 3px; padding-bottom: 4px; color: #64748b; font-size: 10px; white-space: nowrap; }
+  .data-format-advanced summary { padding: 3px 0; color: #475467; font-size: 11px; cursor: pointer; }
+  .data-format-advanced textarea { width: 100%; min-height: 110px; padding: 7px 9px; border: 1px solid #cbd5e1; border-radius: 6px; color: #0f172a; font: 11px/1.45 ui-monospace, monospace; }
+  .data-record-preview { display: flex; flex-wrap: wrap; gap: 4px; max-height: 104px; overflow: auto; padding: 8px; border: 1px solid #e2e8f0; border-radius: 8px; background: #f8fafc; }
+  .data-record-preview span { max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 2px 8px; border-radius: 999px; background: #fff; border: 1px solid #e2e8f0; color: #475569; font-size: 10.5px; }
+  .data-record-preview strong { margin-right: 4px; color: #0f172a; }
+  .data-record-preview span.more { background: #eef2f7; border-color: transparent; color: #64748b; }
+  .agent-fieldset { border: 1px solid #dbe3ec; border-radius: 8px; padding: 12px; display: grid; gap: 10px; margin: 0; }
+  .optional-block { border: 1px solid #dbe3ec; border-radius: 8px; background: #fbfcfe; padding: 0 12px 12px; }
+  .optional-block > summary { display: flex; align-items: center; gap: 8px; padding: 10px 0; color: #475467; font-size: 12px; font-weight: 650; cursor: pointer; }
+  .optional-block[open] > summary { border-bottom: 1px solid #e2e8f0; margin-bottom: 10px; }
+  .optional-block .agent-fieldset { border: 0; padding: 0; }
+  .optional-tag { padding: 1px 7px; border-radius: 999px; background: #eef2f7; color: #64748b; font-size: 9.5px; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; }
+  .printer-settings-modal { width: min(1000px, calc(100vw - 32px)); }
+  .print-modal { width: min(580px, calc(100vw - 32px)); }
+  .about-modal { width: min(560px, calc(100vw - 32px)); }
+  .storage-modal { width: min(720px, calc(100vw - 32px)); }
+  .storage-body { gap: 0; }
+  .storage-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 14px; align-items: center; padding: 11px 0; border-bottom: 1px solid #eef2f7; }
+  .storage-row:last-of-type { border-bottom: 0; }
+  .storage-row strong { font-size: 12.5px; }
+  .storage-row .hint { margin: 3px 0 0; }
+  .storage-row .btn { white-space: nowrap; }
+  .storage-message { padding: 9px 10px; border: 1px solid #dbe3ec; border-radius: 7px; background: #f8fafc; color: #475467; }
+  .about-body { gap: 0; padding-top: 8px; }
+  .about-row { display: grid; grid-template-columns: 130px minmax(0, 1fr); gap: 12px; align-items: baseline; padding: 9px 0; border-bottom: 1px solid #eef2f7; }
+  .about-row:last-of-type { border-bottom: 0; }
+  .about-row > span:first-child { color: #64748b; font-size: 11.5px; }
+  .about-row strong { font-size: 12.5px; color: #0f172a; }
+  .about-row a { font-size: 12px; overflow-wrap: anywhere; }
+  .print-browser-actions, .print-agent-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+  .print-page-setup { border: 1px solid #dbe3ec; border-radius: 7px; padding: 0 10px 10px; background: #fbfcfe; margin-bottom: 4px; }
+  .print-page-setup > summary { padding: 8px 0; color: #475467; font-size: 11px; font-weight: 650; cursor: pointer; }
+  .print-page-setup[open] > summary { border-bottom: 1px solid #e2e8f0; margin-bottom: 8px; }
+  .print-page-setup .grid2, .print-page-setup .grid4 { margin-bottom: 6px; }
+  .grid4 { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
+  .print-printer-row { display: grid; grid-template-columns: minmax(0, 340px) auto; gap: 8px; align-items: end; }
+  .print-printer-row .btn { height: 30px; }
+  .print-agent-controls { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 8px; align-items: center; margin: 8px 0 6px; }
+  .print-agent-controls .btn { height: 30px; }
+  .print-copies-inline { display: inline-flex; align-items: center; gap: 6px; height: 30px; color: #64748b; font-size: 11px; font-weight: 600; }
+  .print-copies-inline input { width: 64px; height: 30px; padding: 0 7px; border: 1px solid #cbd5e1; border-radius: 6px; font: inherit; font-weight: 400; }
+  .print-agent-actions { margin-top: 4px; }
+  .printer-settings-body { grid-template-columns: 250px minmax(0, 1fr); display: grid; align-items: start; gap: 14px; overflow: auto; min-height: 0; }
+  .printer-list { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+  .printer-list-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .printer-list-head strong { font-size: 11px; letter-spacing: .05em; text-transform: uppercase; color: #64748b; }
+  .printer-list-items { display: flex; flex-direction: column; gap: 5px; max-height: 54vh; overflow: auto; }
+  .printer-list-item { display: flex; flex-direction: column; gap: 2px; padding: 8px 9px; border: 1px solid #dbe3ec; border-radius: 8px; background: #fff; color: #334155; text-align: left; cursor: pointer; position: relative; }
+  .printer-list-item:hover { border-color: #94a3b8; background: #f8fafc; }
+  .printer-list-item.active { border-color: var(--brand); background: #f0fdfa; box-shadow: inset 0 0 0 1px var(--brand); }
+  .printer-list-item strong { font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .printer-list-item span { color: #64748b; font-size: 10px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .printer-list-item em { align-self: flex-start; padding: 0 6px; border-radius: 999px; background: #fff7ed; color: #b45309; font-size: 8.5px; font-style: normal; font-weight: 800; letter-spacing: .05em; text-transform: uppercase; }
+  .printer-form { display: grid; gap: 8px; min-width: 0; }
+  .printer-summary { padding: 6px 9px; border: 1px solid #dbe3ec; border-radius: 6px; background: #f8fafc; color: #475467; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 10.5px; }
+  .printer-actions { display: flex; flex-wrap: wrap; gap: 6px; padding-top: 4px; }
+  .printer-ok { color: #047857 !important; }
+  .agent-fieldset:disabled { opacity: .55; }
+</style>

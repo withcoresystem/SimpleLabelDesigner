@@ -50,6 +50,9 @@ func ListFonts() []string {
 	for _, family := range fontFamilies {
 		add(family)
 	}
+	for _, family := range runtimeFontFamilies() {
+		add(family)
+	}
 	return out
 }
 

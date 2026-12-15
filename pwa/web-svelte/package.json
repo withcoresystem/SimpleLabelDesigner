@@ -1,0 +1,26 @@
+{
+  "name": "sld-pwa-editor-spike",
+  "private": true,
+  "version": "1.2.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "node clean.mjs && vite build",
+    "check": "svelte-check --tsconfig ./tsconfig.json"
+  },
+  "devDependencies": {
+    "@sveltejs/vite-plugin-svelte": "^6.0.0",
+    "@tsconfig/svelte": "^5.0.0",
+    "svelte": "^5.55.7",
+    "svelte-check": "^4.0.0",
+    "tslib": "^2.4.0",
+    "typescript": "^5.6.3",
+    "vite": "^7.0.0"
+  },
+  "dependencies": {
+    "bwip-js": "^4.11.4",
+    "konva": "^10.13.0",
+    "quill": "^2.0.3",
+    "xlsx": "^0.18.5"
+  }
+}

@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>SLD editor data and multi-sheet Excel test</title>
+  <style>
+    body { font: 14px/1.5 monospace; padding: 20px; background: #f8fafc; color: #0f172a; }
+    pre { background: #fff; border: 1px solid #dbe3ec; border-radius: 8px; padding: 14px; white-space: pre-wrap; }
+    iframe { width: 1400px; height: 900px; border: 1px solid #94a3b8; }
+    .ok { color: #047857; } .err { color: #b42318; }
+  </style>
+</head>
+<body>
+  <h1>SLD editor data preview + multi-sheet Excel</h1>
+  <pre id="out">running…</pre>
+  <iframe id="app" src="/" title="SLD Editor"></iframe>
+  <script>
+    const out = document.getElementById('out');
+    const frame = document.getElementById('app');
+    const log = (line, cls = '') => { const span = document.createElement('span'); span.className = cls; span.textContent = line + '\n'; out.append(span); };
+    const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+    async function waitFor(fn, timeout = 30000) { const started = Date.now(); while (Date.now() - started < timeout) { try { const value = fn(); if (value) return value; } catch {} await sleep(120); } throw new Error('timeout waiting for condition'); }
+    function action(doc, text) { return [...doc.querySelectorAll('.app-actions button')].find((item) => item.textContent.trim() === text); }
+    function modal(doc, title) { return [...doc.querySelectorAll('.modal')].find((item) => item.querySelector('h2')?.textContent.trim() === title); }
+    function fieldByLabel(scope, label) { return [...scope.querySelectorAll('label.field')].find((item) => item.firstChild && item.firstChild.textContent.trim() === label); }
+    function statusOf(doc) { return doc.querySelector('.editor-statusbar .status-app')?.textContent || ''; }
+    async function importFile(doc, win, name, type, bytes) {
+      const input = doc.querySelector('input[type="file"][accept*=".xlsx"]');
+      const transfer = new win.DataTransfer();
+      transfer.items.add(new win.File([bytes], name, { type }));
+      input.files = transfer.files;
+      input.dispatchEvent(new win.Event('change', { bubbles: true }));
+    }
+    frame.addEventListener('load', async () => {
+      const doc = frame.contentDocument;
+      const win = frame.contentWindow;
+      try {
+        await waitFor(() => doc.querySelector('.editor-toolbar') && doc.querySelector('canvas'), 20000);
+        await waitFor(() => statusOf(doc).includes('Storage ready'), 15000);
+        log('EDITOR READY', 'ok');
+
+        const workbookBytes = await fetch('/test/sample-multi.xlsx').then((response) => response.arrayBuffer());
+        await importFile(doc, win, 'sample-multi.xlsx', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', workbookBytes);
+        await waitFor(() => statusOf(doc).includes('Imported 2 record(s) from sample-multi.xlsx'), 20000);
+        log('MULTI-SHEET XLSX IMPORT OK Orders=2', 'ok');
+
+        action(doc, 'Data').click();
+        const dataModal = await waitFor(() => modal(doc, 'Data'), 5000);
+        const previewSelect = () => fieldByLabel(dataModal, 'Preview record').querySelector('select');
+        const worksheetSelect = () => fieldByLabel(dataModal, 'Worksheet')?.querySelector('select');
+        const labels = [...previewSelect().options].map((option) => option.textContent);
+        if (!labels[0].includes('XLSX-ALPHA') || !labels[0].includes('ORD-XL-1')) throw new Error(`record label is not real data: ${labels[0]}`);
+        if (!labels[1].includes('XLSX-BETA') || labels[1].includes('Record 2')) throw new Error(`second record label is not real data: ${labels[1]}`);
+        log('PREVIEW RECORD LABELS SHOW DATA OK', 'ok');
+
+        const chips = dataModal.querySelector('.data-record-preview')?.textContent || '';
+        if (!chips.includes('customer') || !chips.includes('XLSX-ALPHA')) throw new Error(`selected record preview chips missing: ${chips}`);
+        if (!chips.includes('purchased') || !chips.includes('2022-03-23')) throw new Error(`Excel date not normalized in sheet rows: ${chips}`);
+        log('SELECTED RECORD PREVIEW CHIPS OK', 'ok');
+
+        const sheetSelect = await waitFor(() => worksheetSelect(), 5000);
+        const sheetLabels = [...sheetSelect.options].map((option) => option.textContent.trim());
+        if (sheetLabels.length !== 3 || !sheetLabels[0].includes('Orders (2)') || !sheetLabels[1].includes('Assets (3)') || !sheetLabels[2].includes('All worksheets (5)')) throw new Error(`worksheet options wrong: ${sheetLabels.join(' | ')}`);
+        if (sheetSelect.value !== '0') throw new Error(`default worksheet is not first sheet: ${sheetSelect.value}`);
+        log('WORKSHEET PICKER OK Orders/Assets/All', 'ok');
+
+        sheetSelect.value = '1';
+        sheetSelect.dispatchEvent(new Event('change', { bubbles: true }));
+        await waitFor(() => statusOf(doc).includes('Loaded 3 record(s) from sample-multi.xlsx · Assets'), 10000);
+        if (previewSelect().options.length !== 3) throw new Error(`Assets record count wrong: ${previewSelect().options.length}`);
+        const assetLabels = [...previewSelect().options].map((option) => option.textContent);
+        if (!assetLabels[0].includes('000101')) throw new Error(`leading zero lost in Assets label: ${assetLabels[0]}`);
+        const assetChips = dataModal.querySelector('.data-record-preview')?.textContent || '';
+        if (!assetChips.includes('asset_tag') || !assetChips.includes('000101') || !assetChips.includes('2021-01-15')) throw new Error(`Assets preview chips wrong: ${assetChips}`);
+        log('SWITCH WORKSHEET OK Assets=3 + leading zero + date', 'ok');
+
+        worksheetSelect().value = 'all';
+        worksheetSelect().dispatchEvent(new Event('change', { bubbles: true }));
+        await waitFor(() => statusOf(doc).includes('Loaded 5 record(s) from sample-multi.xlsx · all worksheets'), 10000);
+        if (previewSelect().options.length !== 5) throw new Error(`All worksheets count wrong: ${previewSelect().options.length}`);
+        log('ALL WORKSHEETS COMBINED OK 5 records', 'ok');
+
+        const csv = new win.TextEncoder().encode('customer,order_no\nCSV-ONE,ORD-C1\nCSV-TWO,ORD-C2\n');
+        await importFile(doc, win, 'after.csv', 'text/csv', csv);
+        await waitFor(() => statusOf(doc).includes('Imported 2 record(s) from after.csv'), 15000);
+        if (fieldByLabel(dataModal, 'Worksheet')) throw new Error('worksheet picker should be cleared after CSV import');
+        const csvLabels = [...previewSelect().options].map((option) => option.textContent);
+        if (!csvLabels[0].includes('CSV-ONE') || !csvLabels[1].includes('CSV-TWO')) throw new Error(`CSV labels wrong: ${csvLabels.join(' | ')}`);
+        log('CSV IMPORT CLEARS WORKSHEET PICKER OK', 'ok');
+
+        document.body.dataset.state = 'done';
+        document.title = 'DONE';
+      } catch (error) {
+        log(`ERROR ${error.message}`, 'err');
+        log(`STATUS ${statusOf(doc)}`, 'err');
+        document.body.dataset.state = 'error';
+        document.title = 'ERROR';
+      }
+    });
+  </script>
+</body>
+</html>

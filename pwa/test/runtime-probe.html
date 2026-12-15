@@ -1,0 +1,24 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>run</title></head>
+<body>
+<pre id="out">running…</pre>
+<iframe id="app" src="/" style="width:1200px;height:800px"></iframe>
+<script>
+const out = document.getElementById('out');
+const log = (line) => { out.append(line + '\n'); };
+setTimeout(async () => {
+  const lines = [];
+  lines.push('secure=' + window.isSecureContext);
+  lines.push('sw_supported=' + ('serviceWorker' in navigator));
+  lines.push('queryLocalFonts=' + typeof window.queryLocalFonts);
+  try {
+    const regs = ('serviceWorker' in navigator) ? await navigator.serviceWorker.getRegistrations() : [];
+    lines.push('sw_registrations=' + regs.length);
+    lines.push('sw_scopes=' + regs.map((r) => r.scope).join(','));
+  } catch (error) { lines.push('sw_error=' + error.message); }
+  lines.push('RESULT');
+  out.textContent = lines.join('\n');
+  document.title = 'DONE';
+}, 8000);
+</script>
+</body></html>

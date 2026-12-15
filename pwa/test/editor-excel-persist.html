@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>SLD editor Excel persistence test</title>
+  <style>
+    body { font: 14px/1.5 monospace; padding: 20px; background: #f8fafc; color: #0f172a; }
+    pre { background: #fff; border: 1px solid #dbe3ec; border-radius: 8px; padding: 14px; white-space: pre-wrap; }
+    iframe { width: 1400px; height: 900px; border: 1px solid #94a3b8; }
+    .ok { color: #047857; } .err { color: #b42318; }
+  </style>
+</head>
+<body>
+  <h1>SLD editor Excel worksheet persistence</h1>
+  <pre id="out">running…</pre>
+  <iframe id="app" src="/" title="SLD Editor"></iframe>
+  <script>
+    const out = document.getElementById('out');
+    const frame = document.getElementById('app');
+    const log = (line, cls = '') => { const span = document.createElement('span'); span.className = cls; span.textContent = line + '\n'; out.append(span); };
+    const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+    async function waitFor(fn, timeout = 30000) { const started = Date.now(); while (Date.now() - started < timeout) { try { const value = fn(); if (value) return value; } catch {} await sleep(120); } throw new Error('timeout waiting for condition'); }
+    function action(doc, text) { return [...doc.querySelectorAll('.app-actions button')].find((item) => item.textContent.trim() === text); }
+    function modal(doc, title) { return [...doc.querySelectorAll('.modal')].find((item) => item.querySelector('h2')?.textContent.trim() === title); }
+    function fieldByLabel(scope, label) { return [...scope.querySelectorAll('label.field')].find((item) => item.firstChild && item.firstChild.textContent.trim() === label); }
+    function statusOf(doc) { return doc.querySelector('.editor-statusbar .status-app')?.textContent || ''; }
+    async function importWorkbook(doc, win) {
+      const bytes = await fetch('/test/sample-multi.xlsx').then((response) => response.arrayBuffer());
+      const input = doc.querySelector('input[type="file"][accept*=".xlsx"]');
+      const transfer = new win.DataTransfer();
+      transfer.items.add(new win.File([bytes], 'sample-multi.xlsx', { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }));
+      input.files = transfer.files;
+      input.dispatchEvent(new win.Event('change', { bubbles: true }));
+      await waitFor(() => statusOf(doc).includes('Imported 2 record(s) from sample-multi.xlsx'), 20000);
+    }
+    async function run() {
+      let doc = frame.contentDocument;
+      let win = frame.contentWindow;
+      try {
+        await waitFor(() => doc.querySelector('.editor-toolbar') && doc.querySelector('canvas'), 20000);
+        await waitFor(() => statusOf(doc).includes('Storage ready'), 15000);
+        await importWorkbook(doc, win);
+        log('XLSX IMPORT OK', 'ok');
+
+        action(doc, 'Data').click();
+        let dataModal = await waitFor(() => modal(doc, 'Data'), 5000);
+        const worksheet = await waitFor(() => fieldByLabel(dataModal, 'Worksheet')?.querySelector('select'), 5000);
+        worksheet.value = '1';
+        worksheet.dispatchEvent(new Event('change', { bubbles: true }));
+        await waitFor(() => statusOf(doc).includes('Loaded 3 record(s) from sample-multi.xlsx · Assets'), 10000);
+        log('WORKSHEET ASSETS SELECTED OK', 'ok');
+        await sleep(900);
+        dataModal.querySelector('.modal-foot button').click();
+        await waitFor(() => !modal(doc, 'Data'), 5000);
+
+        frame.removeEventListener('load', run);
+        frame.contentWindow.location.reload();
+        await new Promise((resolve) => frame.addEventListener('load', resolve, { once: true }));
+        doc = frame.contentDocument;
+        win = frame.contentWindow;
+        await waitFor(() => doc.querySelector('.editor-toolbar') && doc.querySelector('canvas'), 20000);
+        await waitFor(() => statusOf(doc).includes('Storage ready'), 15000);
+        action(doc, 'Data').click();
+        dataModal = await waitFor(() => modal(doc, 'Data'), 5000);
+        const worksheet2 = await waitFor(() => fieldByLabel(dataModal, 'Worksheet')?.querySelector('select'), 5000);
+        const labels = [...worksheet2.options].map((option) => option.textContent.trim());
+        if (labels.length !== 3 || !labels[0].includes('Orders (2)') || !labels[1].includes('Assets (3)') || !labels[2].includes('All worksheets (5)')) throw new Error(`worksheet picker not restored: ${labels.join(' | ')}`);
+        if (worksheet2.value !== '1') throw new Error(`worksheet choice not restored: ${worksheet2.value}`);
+        const source = dataModal.textContent.replace(/\s+/g, ' ');
+        if (!source.includes('Excel source: sample-multi.xlsx · Assets')) throw new Error(`Excel source label missing: ${source.slice(0, 200)}`);
+        const previewSelect = fieldByLabel(dataModal, 'Preview record').querySelector('select');
+        if (previewSelect.options.length !== 3) throw new Error(`Assets rows not restored: ${previewSelect.options.length}`);
+        const firstLabel = previewSelect.options[0].textContent;
+        if (!firstLabel.includes('000101')) throw new Error(`Assets data not restored: ${firstLabel}`);
+        log('EXCEL SOURCE + WORKSHEET PERSIST OK Assets=3', 'ok');
+
+        document.body.dataset.state = 'done';
+        document.title = 'DONE';
+      } catch (error) {
+        log(`ERROR ${error.message}`, 'err');
+        log(`STATUS ${statusOf(doc)}`, 'err');
+        document.body.dataset.state = 'error';
+        document.title = 'ERROR';
+      }
+    }
+    frame.addEventListener('load', run);
+  </script>
+</body>
+</html>

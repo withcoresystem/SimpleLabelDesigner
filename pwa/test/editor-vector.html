@@ -1,0 +1,157 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>SLD editor vector export test</title>
+    <style>
+      body { font: 14px/1.5 monospace; padding: 24px; background: #f8fafc; color: #0f172a; }
+      pre { background: #fff; border: 1px solid #dbe3ec; border-radius: 8px; padding: 16px; white-space: pre-wrap; }
+      iframe { width: 1400px; height: 1000px; border: 1px solid #94a3b8; border-radius: 8px; }
+      .ok { color: #047857; }
+      .err { color: #b42318; }
+    </style>
+  </head>
+  <body>
+    <h1>SLD editor vector PDF / SVG export test</h1>
+    <pre id="out">running…</pre>
+    <iframe id="app" src="/" title="SLD Editor"></iframe>
+    <script>
+      const out = document.getElementById("out");
+      const frame = document.getElementById("app");
+      function log(line, cls = "") {
+        const span = document.createElement("span");
+        span.className = cls;
+        span.textContent = line + "\n";
+        out.append(span);
+      }
+      function sleep(ms) { return new Promise((resolve) => setTimeout(resolve, ms)); }
+      async function waitFor(fn, timeout = 30000) {
+        const started = Date.now();
+        while (Date.now() - started < timeout) {
+          try { const value = fn(); if (value) return value; } catch {}
+          await sleep(150);
+        }
+        throw new Error("timeout waiting for condition");
+      }
+      function action(doc, text) {
+        return [...doc.querySelectorAll(".app-actions button")].find((item) => item.textContent.trim() === text);
+      }
+      function modal(doc, title) {
+        return [...doc.querySelectorAll(".modal")].find((item) => item.querySelector("h2")?.textContent.trim() === title);
+      }
+      frame.addEventListener("load", async () => {
+        const doc = frame.contentDocument;
+        const win = frame.contentWindow;
+        try {
+          await waitFor(() => doc.querySelector(".app-toolbar") && doc.querySelector("canvas"), 15000);
+          await waitFor(() => (doc.querySelector(".editor-statusbar .status-app")?.textContent || "").includes("Storage ready"), 10000);
+          log("EDITOR READY", "ok");
+
+          const captured = [];
+          const originalCreate = win.URL.createObjectURL.bind(win.URL);
+          win.URL.createObjectURL = (blob) => {
+            captured.push(blob);
+            return originalCreate(blob);
+          };
+
+          async function exportCurrent(format) {
+            action(doc, "Export").click();
+            const dialog = await waitFor(() => modal(doc, "Export"), 10000);
+            const [scopeSelect, formatSelect] = dialog.querySelectorAll("select");
+            scopeSelect.value = "current";
+            scopeSelect.dispatchEvent(new Event("change", { bubbles: true }));
+            formatSelect.value = format;
+            formatSelect.dispatchEvent(new Event("change", { bubbles: true }));
+            await sleep(250);
+            const before = captured.length;
+            [...dialog.querySelectorAll("button")].find((item) => item.textContent.trim() === "Export").click();
+            await waitFor(() => captured.length > before, 90000);
+            await waitFor(() => !modal(doc, "Export"), 10000);
+            return captured[captured.length - 1];
+          }
+
+          const svgBlob = await exportCurrent("svg");
+          const svgText = await svgBlob.text();
+          if (!svgText.includes("<svg") || !svgText.includes("</svg>")) throw new Error("SVG root missing");
+          if (!svgText.includes("<text")) throw new Error("SVG text is not vector text");
+          if (!svgText.includes("<rect")) throw new Error("SVG shapes missing");
+          if (svgText.includes("<image")) throw new Error("SVG unexpectedly rasterised vector objects");
+          const parsed = new DOMParser().parseFromString(svgText, "image/svg+xml");
+          if (parsed.querySelector("parsererror")) throw new Error("SVG is not well-formed");
+          log(`SVG VECTOR OK ${svgBlob.size} bytes`, "ok");
+
+          const pdfBlob = await exportCurrent("pdf");
+          const pdfText = new TextDecoder("latin1").decode(await pdfBlob.arrayBuffer());
+          if (!pdfText.startsWith("%PDF-")) throw new Error("PDF header missing");
+          if (!pdfText.includes("/Type /Page") && !pdfText.includes("/Type/Page")) throw new Error("PDF page missing");
+          if (pdfText.includes("/Subtype /Image") || pdfText.includes("/Subtype/Image")) throw new Error("PDF contains raster image objects");
+          if (pdfText.includes("/FontFile")) throw new Error("PDF embeds fonts instead of outlining text");
+          log(`PDF VECTOR OK ${pdfBlob.size} bytes`, "ok");
+
+          [...doc.querySelectorAll(".palette-btn")].find((item) => item.textContent.trim() === "Text").click();
+          await sleep(400);
+          const contentField = [...doc.querySelectorAll(".inspector-scroll .field")].find((item) => item.querySelector("span")?.textContent.trim() === "Content");
+          const contentInput = contentField?.querySelector("textarea");
+          if (!contentInput) throw new Error("text content field missing");
+          contentInput.value = "{{code}}";
+          contentInput.dispatchEvent(new Event("input", { bubbles: true }));
+          await sleep(400);
+          doc.querySelector('button[title="Setup"]').click();
+          const setupModal = await waitFor(() => [...doc.querySelectorAll(".modal")].find((item) => item.querySelector("h2")?.textContent.trim() === "Template setup"), 10000);
+          const patternField = [...setupModal.querySelectorAll("label.field")].find((item) => item.querySelector("span")?.textContent.trim() === "Pattern");
+          const patternInput = patternField?.querySelector("input");
+          if (!patternInput) throw new Error("code pattern field missing");
+          patternInput.value = "{{customer}}-{{seq:5}}-{{check}}";
+          patternInput.dispatchEvent(new Event("input", { bubbles: true }));
+          await sleep(300);
+          setupModal.querySelector(".modal-head .icon-btn").click();
+          await waitFor(() => ![...doc.querySelectorAll(".modal")].some((item) => item.querySelector("h2")?.textContent.trim() === "Template setup"), 5000);
+          const codedSvg = await exportCurrent("svg");
+          const codedText = await codedSvg.text();
+          if (!codedText.includes("C-ALPHA-00001-")) throw new Error("generated code missing from SVG export");
+          if (codedText.includes("{{code}}")) throw new Error("code token was not resolved");
+          log(`CODE GENERATOR EXPORT OK ${codedSvg.size} bytes`, "ok");
+
+          async function addTextWithContent(content) {
+            [...doc.querySelectorAll(".palette-btn")].find((item) => item.textContent.trim() === "Text").click();
+            await sleep(350);
+            const field = [...doc.querySelectorAll(".inspector-scroll .field")].find((item) => item.querySelector("span")?.textContent.trim() === "Content");
+            const input = field?.querySelector("textarea");
+            if (!input) throw new Error("text content field missing");
+            input.value = content;
+            input.dispatchEvent(new Event("input", { bubbles: true }));
+            await sleep(300);
+          }
+          await addTextWithContent("AAA");
+          await addTextWithContent("BBB");
+          const newestLayers = [...doc.querySelectorAll(".layer-row .layer-main")].slice(0, 2);
+          if (newestLayers.length < 2) throw new Error("new text layers missing");
+          newestLayers[0].dispatchEvent(new MouseEvent("click", { bubbles: true }));
+          newestLayers[1].dispatchEvent(new MouseEvent("click", { bubbles: true, ctrlKey: true }));
+          await sleep(250);
+          const sizeSelect = doc.querySelector('select[aria-label="Font size (pt)"]');
+          if (!sizeSelect) throw new Error("multi-select font size control missing");
+          sizeSelect.value = "20";
+          sizeSelect.dispatchEvent(new Event("change", { bubbles: true }));
+          await sleep(500);
+          const multiSvg = await exportCurrent("svg");
+          const multiDoc = new DOMParser().parseFromString(await multiSvg.text(), "image/svg+xml");
+          const chosen = [...multiDoc.querySelectorAll("text")].filter((node) => ["AAA", "BBB"].includes(node.textContent.trim()));
+          if (chosen.length !== 2) throw new Error(`expected 2 selected text nodes, got ${chosen.length}`);
+          for (const node of chosen) {
+            const size = Number.parseFloat(node.getAttribute("font-size") || "0");
+            if (Math.abs(size - 20 * 25.4 / 72) > 0.05) throw new Error(`font size not applied to all: ${node.textContent}=${size}`);
+          }
+          log("MULTI SELECT FONT OK 2 objects", "ok");
+
+          document.body.dataset.state = "done";
+          document.title = "DONE";
+        } catch (error) {
+          log(`ERROR ${error.message}`, "err");
+          document.body.dataset.state = "error";
+          document.title = "ERROR";
+        }
+      });
+    </script>
+  </body>
+</html>

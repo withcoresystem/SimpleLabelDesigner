@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>SLD editor dynamic data test</title>
+    <style>
+      body { font: 14px/1.5 monospace; padding: 24px; background: #f8fafc; color: #0f172a; }
+      pre { background: #fff; border: 1px solid #dbe3ec; border-radius: 8px; padding: 16px; white-space: pre-wrap; }
+      iframe { width: 1400px; height: 1000px; border: 1px solid #94a3b8; border-radius: 8px; }
+      .ok { color: #047857; }
+      .err { color: #b42318; }
+    </style>
+  </head>
+  <body>
+    <h1>SLD editor dynamic data via agent</h1>
+    <pre id="out">running…</pre>
+    <iframe id="app" src="/" title="SLD Editor"></iframe>
+    <script>
+      const out = document.getElementById("out");
+      const frame = document.getElementById("app");
+      function log(line, cls = "") {
+        const span = document.createElement("span");
+        span.className = cls;
+        span.textContent = line + "\n";
+        out.append(span);
+      }
+      function sleep(ms) { return new Promise((resolve) => setTimeout(resolve, ms)); }
+      async function waitFor(fn, timeout = 30000) {
+        const started = Date.now();
+        while (Date.now() - started < timeout) {
+          try { const value = fn(); if (value) return value; } catch {}
+          await sleep(150);
+        }
+        throw new Error("timeout waiting for condition");
+      }
+      function action(doc, text) {
+        return [...doc.querySelectorAll(".app-actions button")].find((item) => item.textContent.trim() === text);
+      }
+      function modal(doc, title) {
+        return [...doc.querySelectorAll(".modal")].find((item) => item.querySelector("h2")?.textContent.trim() === title);
+      }
+      function closeModal(doc, title) {
+        modal(doc, title)?.querySelector(".modal-head .icon-btn")?.click();
+      }
+      frame.addEventListener("load", async () => {
+        const doc = frame.contentDocument;
+        try {
+          await waitFor(() => doc.querySelector(".app-toolbar") && doc.querySelector("canvas"), 15000);
+          await waitFor(() => (doc.querySelector(".editor-statusbar .status-app")?.textContent || "").includes("Storage ready"), 10000);
+          log("EDITOR READY", "ok");
+
+          action(doc, "Print").click();
+          await waitFor(() => modal(doc, "Print"), 10000);
+          const printModal = modal(doc, "Print");
+          await waitFor(() => printModal.textContent.includes("Agent found"), 10000);
+          const codeInput = printModal.querySelector('input[placeholder="Pairing code"]');
+          if (codeInput) {
+            codeInput.value = "123456";
+            codeInput.dispatchEvent(new Event("input", { bubbles: true }));
+            [...printModal.querySelectorAll("button")].find((item) => item.textContent.trim() === "Pair agent").click();
+            await waitFor(() => printModal.textContent.includes("connected"), 10000);
+          }
+          log("AGENT PAIRED", "ok");
+          closeModal(doc, "Print");
+
+          action(doc, "Data").click();
+          await waitFor(() => modal(doc, "Data"), 10000);
+          const dataModal = modal(doc, "Data");
+          [...dataModal.querySelectorAll("button")].find((item) => item.textContent.includes("Load via agent")).click();
+          await waitFor(() => dataModal.textContent.includes("Loaded 3 dynamic record(s)"), 30000);
+          log("DYNAMIC SQLITE + FORMATS OK 3 records", "ok");
+          closeModal(doc, "Data");
+
+          action(doc, "Export").click();
+          await waitFor(() => modal(doc, "Export"), 10000);
+          const exportScope = modal(doc, "Export").querySelector("select");
+          exportScope.value = "all";
+          exportScope.dispatchEvent(new Event("change", { bubbles: true }));
+          [...modal(doc, "Export").querySelectorAll("button")].find((item) => item.textContent.trim() === "Export").click();
+          await waitFor(() => !modal(doc, "Export"), 90000);
+          log(`BATCH EXPORT OK ${doc.querySelector(".editor-statusbar .status-app").textContent}`, "ok");
+
+          action(doc, "Print").click();
+          await waitFor(() => modal(doc, "Print"), 10000);
+          const finalPrint = modal(doc, "Print");
+          [...finalPrint.querySelectorAll("button")].find((item) => item.textContent.includes("Agent print all")).click();
+          await waitFor(() => finalPrint.textContent.includes("Printed 3 record(s)"), 20000);
+          log("AGENT PRINT ALL OK 3 records", "ok");
+
+          document.body.dataset.state = "done";
+          document.title = "DONE";
+        } catch (error) {
+          log(`ERROR ${error.message}`, "err");
+          log(`STATUS ${doc.querySelector(".editor-statusbar .status-app")?.textContent || "?"}`, "err");
+          document.body.dataset.state = "error";
+          document.title = "ERROR";
+        }
+      });
+    </script>
+  </body>
+</html>

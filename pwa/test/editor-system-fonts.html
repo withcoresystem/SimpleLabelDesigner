@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>SLD editor system font test</title>
+  <style>
+    body { font: 14px/1.5 monospace; padding: 20px; background: #f8fafc; color: #0f172a; }
+    pre { background: #fff; border: 1px solid #dbe3ec; border-radius: 8px; padding: 14px; white-space: pre-wrap; }
+    iframe { width: 1400px; height: 900px; border: 1px solid #94a3b8; }
+    .ok { color: #047857; } .err { color: #b42318; }
+  </style>
+</head>
+<body>
+  <h1>SLD editor system font isolation</h1>
+  <pre id="out">running…</pre>
+  <iframe id="app" src="/" title="SLD Editor"></iframe>
+  <script>
+    const out = document.getElementById('out');
+    const frame = document.getElementById('app');
+    const log = (line, cls = '') => { const span = document.createElement('span'); span.className = cls; span.textContent = line + '\n'; out.append(span); };
+    const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+    async function waitFor(fn, timeout = 30000) { const started = Date.now(); while (Date.now() - started < timeout) { try { const value = fn(); if (value) return value; } catch {} await sleep(120); } throw new Error('timeout waiting for condition'); }
+    function notoFaceCount(win) {
+      return [...win.document.fonts].filter((face) => String(face.family).replace(/["']/g, '') === 'Noto Sans').length;
+    }
+    frame.addEventListener('load', async () => {
+      const doc = frame.contentDocument;
+      const win = frame.contentWindow;
+      try {
+        await waitFor(() => doc.querySelector('.editor-toolbar') && doc.querySelector('canvas'), 20000);
+        await waitFor(() => (doc.querySelector('.editor-statusbar .status-app')?.textContent || '').includes('Storage ready'), 15000);
+        log('EDITOR READY', 'ok');
+
+        const setupButton = await waitFor(() => doc.querySelector('.icon-action[title="Setup"]'), 5000);
+        setupButton.click();
+        const settings = await waitFor(() => [...doc.querySelectorAll('.modal')].find((item) => item.querySelector('h2')?.textContent.includes('Template setup')), 5000);
+        const loadButton = [...settings.querySelectorAll('button')].find((item) => item.textContent.includes('Load system fonts'));
+        if (!loadButton) throw new Error('Load system fonts button missing');
+
+        const before = notoFaceCount(win);
+        const fontBytes = await fetch('/fonts/NotoSans-Bold.ttf').then((response) => response.arrayBuffer());
+        const systemBytes = await fetch('/fonts/LiberationSans-Bold.ttf').then((response) => response.arrayBuffer());
+        const blobFor = (bytes) => async () => new Blob([bytes], { type: 'font/ttf' });
+        win.queryLocalFonts = async () => [
+          { family: 'Noto Sans', fullName: 'Noto Sans', style: 'Regular', blob: blobFor(fontBytes) },
+          { family: 'Noto Sans', fullName: 'Noto Sans Bold', style: 'Bold', blob: blobFor(fontBytes) },
+          { family: 'Test System Sans', fullName: 'Test System Sans', style: 'Regular', blob: blobFor(systemBytes) },
+        ];
+
+        loadButton.click();
+        await waitFor(() => (settings.textContent || '').includes('installed font families found'), 20000);
+        log('SYSTEM FONT SCAN OK', 'ok');
+
+        const familySelect = await waitFor(() => settings.querySelector('select.font-pick'), 5000);
+        const families = [...familySelect.options].map((option) => option.value).filter(Boolean);
+        if (families.some((family) => family.toLowerCase() === 'noto sans')) throw new Error('bundled Noto Sans appeared in system font list');
+        if (!families.includes('Test System Sans')) throw new Error(`fake system family missing: ${families.join(', ')}`);
+        log('BUNDLED FONT EXCLUDED OK', 'ok');
+
+        const after = notoFaceCount(win);
+        if (after !== before) throw new Error(`Noto Sans faces changed: ${before} → ${after}`);
+        log(`BUNDLED FONT FACES UNCHANGED OK ${after}`, 'ok');
+
+        familySelect.value = 'Test System Sans';
+        familySelect.dispatchEvent(new Event('change', { bubbles: true }));
+        const addButton = [...settings.querySelectorAll('button')].find((item) => item.textContent.trim() === 'Add font');
+        await waitFor(() => addButton && !addButton.disabled, 5000);
+        addButton.click();
+        await waitFor(() => (settings.textContent || '').includes('Added “Test System Sans”'), 20000);
+        log('SYSTEM FONT ADD OK', 'ok');
+
+        await sleep(600);
+        const bodyWeight = win.getComputedStyle(win.document.body).fontWeight;
+        if (bodyWeight !== '400' && bodyWeight !== 'normal') throw new Error(`unexpected UI font weight after system font load: ${bodyWeight}`);
+        log(`UI FONT WEIGHT UNCHANGED OK ${bodyWeight}`, 'ok');
+
+        document.body.dataset.state = 'done';
+        document.title = 'DONE';
+      } catch (error) {
+        log(`ERROR ${error.message}`, 'err');
+        log(`STATUS ${doc.querySelector('.editor-statusbar .status-app')?.textContent || '?'}`, 'err');
+        document.body.dataset.state = 'error';
+        document.title = 'ERROR';
+      }
+    });
+  </script>
+</body>
+</html>

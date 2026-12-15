@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>SLD editor custom font test</title>
+  <style>
+    body { font: 14px/1.5 monospace; padding: 20px; background: #f8fafc; color: #0f172a; }
+    pre { background: #fff; border: 1px solid #dbe3ec; border-radius: 8px; padding: 14px; white-space: pre-wrap; }
+    iframe { width: 1400px; height: 900px; border: 1px solid #94a3b8; }
+    .ok { color: #047857; } .err { color: #b42318; }
+  </style>
+</head>
+<body>
+  <h1>SLD editor custom font persistence</h1>
+  <pre id="out">running…</pre>
+  <iframe id="app" src="/" title="SLD Editor"></iframe>
+  <script>
+    const out = document.getElementById('out');
+    const frame = document.getElementById('app');
+    const log = (line, cls = '') => { const span = document.createElement('span'); span.className = cls; span.textContent = line + '\n'; out.append(span); };
+    const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+    async function waitFor(fn, timeout = 30000) { const started = Date.now(); while (Date.now() - started < timeout) { try { const value = fn(); if (value) return value; } catch {} await sleep(120); } throw new Error('timeout waiting for condition'); }
+    function modal(doc, title) { return [...doc.querySelectorAll('.modal')].find((item) => item.querySelector('h2')?.textContent.trim() === title); }
+    function action(doc, text) { return [...doc.querySelectorAll('.app-actions button')].find((item) => item.textContent.trim() === text); }
+    function statusOf(doc) { return doc.querySelector('.editor-statusbar .status-app')?.textContent || ''; }
+    async function openSettings(doc) {
+      doc.querySelector('.icon-action[title="Setup"]').click();
+      return await waitFor(() => modal(doc, 'Template setup'), 5000);
+    }
+    async function run() {
+      let doc = frame.contentDocument;
+      let win = frame.contentWindow;
+      try {
+        await waitFor(() => doc.querySelector('.editor-toolbar') && doc.querySelector('canvas'), 20000);
+        await waitFor(() => statusOf(doc).includes('Storage ready'), 15000);
+        log('EDITOR READY', 'ok');
+
+        const settings = await openSettings(doc);
+        const bytes = await fetch('/test/fixtures/OpenSans-Semibold.ttf').then((response) => response.arrayBuffer());
+        const input = settings.querySelector('input[type="file"][accept*=".ttf"]');
+        if (!input) throw new Error('font input missing');
+        const transfer = new win.DataTransfer();
+        transfer.items.add(new win.File([bytes], 'OpenSans-Semibold.ttf', { type: 'font/ttf' }));
+        input.files = transfer.files;
+        input.dispatchEvent(new win.Event('change', { bubbles: true }));
+        const row = await waitFor(() => settings.querySelector('.custom-font-row'), 20000);
+        const family = row.querySelector('.mono')?.textContent.trim() || '';
+        if (!family) throw new Error('custom font family missing');
+        await waitFor(() => (settings.textContent || '').includes(`Font “${family}” saved in this browser.`), 20000);
+        log(`CUSTOM FONT SAVED OK ${family}`, 'ok');
+        if (!win.document.fonts.check(`12px "${family}"`)) throw new Error(`browser font face not loaded: ${family}`);
+        log('BROWSER FONT FACE OK', 'ok');
+        [...settings.querySelectorAll('.modal-foot .btn')].find((item) => item.textContent.trim() === 'Done').click();
+        await waitFor(() => !modal(doc, 'Template setup'), 5000);
+
+        const customerLayer = [...doc.querySelectorAll('.layer-row .layer-main')].find((item) => item.textContent.includes('Customer'));
+        customerLayer.click();
+        await sleep(300);
+        const fontControl = await waitFor(() => doc.querySelector('.context-text select[title="Font family"]'), 5000);
+        if (![...fontControl.options].some((option) => option.textContent.trim() === family)) throw new Error(`custom font missing from selector: ${family}`);
+        fontControl.value = family;
+        fontControl.dispatchEvent(new Event('change', { bubbles: true }));
+        await sleep(300);
+        log('CUSTOM FONT APPLIED TO CANVAS OK', 'ok');
+
+        action(doc, 'Preview').click();
+        const preview = await waitFor(() => doc.querySelector('.preview-modal'), 10000);
+        await waitFor(() => preview.querySelector('img')?.naturalWidth > 0 && !preview.querySelector('.preview-updating'), 30000);
+        if (preview.querySelector('.error-box')) throw new Error(`preview failed with custom font: ${preview.querySelector('.error-box').textContent}`);
+        log('CUSTOM FONT PREVIEW/WASM OK', 'ok');
+        [...preview.querySelectorAll('.modal-foot .btn')].find((item) => item.textContent.trim() === 'Close').click();
+        await waitFor(() => !doc.querySelector('.preview-modal'), 5000);
+
+        frame.removeEventListener('load', run);
+        frame.contentWindow.location.reload();
+        await new Promise((resolve) => frame.addEventListener('load', resolve, { once: true }));
+        doc = frame.contentDocument;
+        win = frame.contentWindow;
+        await waitFor(() => doc.querySelector('.editor-toolbar') && doc.querySelector('canvas'), 20000);
+        await waitFor(() => statusOf(doc).includes('Storage ready'), 15000);
+        const settings2 = await openSettings(doc);
+        const row2 = await waitFor(() => settings2.querySelector('.custom-font-row'), 10000);
+        const family2 = row2.querySelector('.mono')?.textContent.trim() || '';
+        if (family2 !== family) throw new Error(`font did not persist: ${family2}`);
+        if (!win.document.fonts.check(`12px "${family}"`)) throw new Error('font face not loaded after reload');
+        log('CUSTOM FONT PERSISTS AFTER RELOAD OK', 'ok');
+
+        win.confirm = () => true;
+        row2.querySelector('.mini-action').click();
+        await waitFor(() => !settings2.querySelector('.custom-font-row'), 10000);
+        log('CUSTOM FONT DELETE OK', 'ok');
+
+        document.body.dataset.state = 'done';
+        document.title = 'DONE';
+      } catch (error) {
+        log(`ERROR ${error.message}`, 'err');
+        log(`STATUS ${statusOf(doc)}`, 'err');
+        document.body.dataset.state = 'error';
+        document.title = 'ERROR';
+      }
+    }
+    frame.addEventListener('load', run);
+  </script>
+</body>
+</html>
