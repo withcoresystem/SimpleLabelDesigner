@@ -1,0 +1,141 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>SLD agent SATO barcode print test</title>
+  <style>
+    body { font: 14px/1.5 monospace; padding: 20px; background: #f8fafc; color: #0f172a; }
+    pre { background: #fff; border: 1px solid #dbe3ec; border-radius: 8px; padding: 14px; white-space: pre-wrap; }
+    .ok { color: #047857; } .err { color: #b42318; }
+  </style>
+</head>
+<body>
+  <h1>SLD agent SATO barcode print test</h1>
+  <pre id="out">running…</pre>
+  <script>
+    const out = document.getElementById("out");
+    const base = "http://127.0.0.1:17890";
+    const params = new URLSearchParams(location.search);
+    const code = params.get("code") || "123456";
+    function log(line, cls = "") { const span = document.createElement("span"); span.className = cls; span.textContent = line + "\n"; out.append(span); }
+    async function json(url, options = {}) {
+      const response = await fetch(url, options);
+      const text = await response.text();
+      let data = null;
+      try { data = JSON.parse(text); } catch { data = { raw: text }; }
+      if (!response.ok || (data && data.ok === false)) throw new Error(`${url} -> HTTP ${response.status}: ${text}`);
+      return data;
+    }
+    const CASES = [
+      ["industrial2of5", "123456"],
+      ["matrix2of5", "123456"],
+      ["msi", "123456"],
+      ["postnet", "01234"],
+      ["upcaddon", "12345"],
+      ["bookland", "978-1-56581-231-4"],
+      ["uspsimb", "5337977723499454492851135759461"],
+      ["gs1databartruncated", "(01)00012345678905"],
+      ["gs1databarstacked", "(01)00012345678905"],
+      ["gs1databarstackedomni", "(01)00012345678905"],
+      ["gs1databarexpanded", "(01)09521234543213(3103)000123"],
+      ["gs1databarexpandedstacked", "(01)09521234543213(3103)000123"],
+      ["microqr", "1234"],
+      ["rmqr", "SLD-000123"],
+      ["gs1datamatrix", "(01)09521234543213(17)120508(10)ABCD1234"],
+      ["micropdf417", "SLD-000123"],
+      ["maxicode", "SLD-000123"],
+      ["gs1qr", "(01)09521234543213(17)120508(10)ABCD1234"],
+    ];
+    (async () => {
+      out.textContent = "";
+      try {
+        const health = await json(`${base}/v1/health`);
+        log(`HEALTH OK platform=${health.platform} version=${health.version}`, "ok");
+
+        const paired = await json(`${base}/v1/pair`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ code }),
+        });
+        const token = paired.token;
+        const auth = { Authorization: `Bearer ${token}`, "Content-Type": "application/json" };
+        log("PAIR OK", "ok");
+
+        const elements = CASES.map(([sym, data], index) => {
+          const col = index % 3;
+          const row = Math.floor(index / 3);
+          return {
+            id: `el_${sym}`,
+            type: "barcode",
+            name: sym,
+            x: 5 + col * 78,
+            y: 5 + row * 32,
+            w: 66,
+            h: 26,
+            rotation: 0,
+            z: index + 1,
+            style: { color: "#111827" },
+            barcode: { symbology: sym, data, showText: false, quietZoneMm: 0 },
+          };
+        });
+        const template = {
+          schemaVersion: 3,
+          id: "tpl_agent_sato_barcodes",
+          name: "Agent SATO Barcode Matrix",
+          version: 1,
+          size: { widthMm: 245, heightMm: 230 },
+          dpi: 203,
+          layout: { media: "label", orientation: "landscape", mediaWidthMm: 245, mediaHeightMm: 230 },
+          elements,
+        };
+        const data = { asset_tag: "FA-2026-0001" };
+
+        let nativeBytes = 0;
+        let rasterBytes = 0;
+        for (const variant of ["zpl", "zpl-raster"]) {
+          const printerId = `agent-barcode-${variant}`;
+          await json(`${base}/v1/printers`, {
+            method: "POST",
+            headers: auth,
+            body: JSON.stringify({
+              id: printerId,
+              name: `Agent barcode test ${variant}`,
+              protocol: "file",
+              language: variant,
+              mode: variant === "zpl-raster" ? "raster" : "native",
+              address: "",
+              dpi: 203,
+              widthMm: 245,
+              heightMm: 230,
+              darkness: 15,
+              speed: 4,
+              mediaSensor: "gap",
+              gapMm: 2,
+            }),
+          });
+          const result = await json(`${base}/v1/print`, {
+            method: "POST",
+            headers: auth,
+            body: JSON.stringify({ printer: printerId, template, data, index: 0, copies: 1 }),
+          });
+          if (variant === "zpl") nativeBytes = Number(result.bytes || 0); else rasterBytes = Number(result.bytes || 0);
+          if (!(Number(result.bytes) > 0) || !result.jobId) throw new Error(`${variant} print returned invalid result: ${JSON.stringify(result)}`);
+          log(`AGENT PRINT ${variant.toUpperCase()} OK ${result.bytes} bytes job=${result.jobId}`, "ok");
+          await json(`${base}/v1/printers/delete`, {
+            method: "POST",
+            headers: auth,
+            body: JSON.stringify({ id: printerId }),
+          });
+        }
+        log(`AGENT SATO BARCODES OK platform=${health.platform} version=${health.version} native=${nativeBytes} bytes raster=${rasterBytes} bytes`, "ok");
+        document.body.dataset.state = "done";
+        document.title = "DONE";
+      } catch (error) {
+        log(`ERROR ${error.stack || error.message}`, "err");
+        document.body.dataset.state = "error";
+        document.title = "ERROR";
+      }
+    })();
+  </script>
+</body>
+</html>

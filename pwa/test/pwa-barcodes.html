@@ -1,0 +1,239 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>SLD PWA SATO barcode test</title>
+  <style>
+    body { font: 14px/1.5 monospace; padding: 20px; background: #f8fafc; color: #0f172a; }
+    pre { background: #fff; border: 1px solid #dbe3ec; border-radius: 8px; padding: 14px; white-space: pre-wrap; }
+    iframe { width: 1400px; height: 900px; border: 1px solid #94a3b8; border-radius: 8px; }
+    .ok { color: #047857; } .err { color: #b42318; }
+  </style>
+</head>
+<body>
+  <h1>SLD PWA SATO 1D/2D barcode test</h1>
+  <pre id="out">running…</pre>
+  <iframe id="app" src="/" title="SLD Editor"></iframe>
+  <script>
+    const out = document.getElementById("out");
+    const frame = document.getElementById("app");
+    function log(line, cls = "") { const span = document.createElement("span"); span.className = cls; span.textContent = line + "\n"; out.append(span); }
+    const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+    async function waitFor(fn, timeout = 30000, label = "condition") {
+      const started = Date.now();
+      while (Date.now() - started < timeout) { try { const value = fn(); if (value) return value; } catch {} await sleep(80); }
+      throw new Error(`timeout waiting for ${label}`);
+    }
+    const modal = (doc, title) => [...doc.querySelectorAll(".modal")].find((item) => item.querySelector("h2")?.textContent.trim() === title);
+    const action = (doc, text) => [...doc.querySelectorAll(".app-actions button")].find((item) => item.textContent.trim() === text);
+    const toolbarIcon = (doc, title) => doc.querySelector(`.app-toolbar button[title="${title}"]`);
+    const palette = (doc, name) => [...doc.querySelectorAll(".palette-btn")].find((item) => item.textContent.trim() === name);
+    function setInput(el, value) {
+      el.value = String(value);
+      el.dispatchEvent(new Event("input", { bubbles: true }));
+      el.dispatchEvent(new Event("change", { bubbles: true }));
+    }
+    const CASES = [
+      ["industrial2of5", "123456"],
+      ["matrix2of5", "123456"],
+      ["msi", "123456"],
+      ["postnet", "01234"],
+      ["upcaddon", "12345"],
+      ["bookland", "978-1-56581-231-4"],
+      ["uspsimb", "5337977723499454492851135759461"],
+      ["gs1databartruncated", "(01)00012345678905"],
+      ["gs1databarstacked", "(01)00012345678905"],
+      ["gs1databarstackedomni", "(01)00012345678905"],
+      ["gs1databarexpanded", "(01)09521234543213(3103)000123"],
+      ["gs1databarexpandedstacked", "(01)09521234543213(3103)000123"],
+      ["microqr", "1234"],
+      ["rmqr", "SLD-000123"],
+      ["gs1datamatrix", "(01)09521234543213(17)120508(10)ABCD1234"],
+      ["micropdf417", "SLD-000123"],
+      ["maxicode", "SLD-000123"],
+      ["gs1qr", "(01)09521234543213(17)120508(10)ABCD1234"],
+    ];
+
+    frame.addEventListener("load", async () => {
+      const doc = frame.contentDocument;
+      const win = frame.contentWindow;
+      try {
+        await waitFor(() => doc.querySelector(".app-toolbar") && doc.querySelector("canvas"), 15000, "toolbar");
+        await waitFor(() => (doc.querySelector(".editor-statusbar .status-app")?.textContent || "").includes("Storage ready"), 15000, "storage");
+        log("EDITOR READY", "ok");
+
+        // Settings → Barcode symbologies: common formats only by default (desktop parity).
+        toolbarIcon(doc, "Settings").click();
+        let settings = await waitFor(() => modal(doc, "Settings"), 5000, "settings modal");
+        if (!settings.textContent.includes("Barcode symbologies")) throw new Error("Settings barcode section missing");
+        const checks = () => [...settings.querySelectorAll(".barcode-check input")];
+        if (checks().length !== 35) throw new Error(`expected 35 barcode checkboxes, got ${checks().length}`);
+        if (checks().filter((input) => input.checked).length !== 9) throw new Error(`default enabled barcode count expected 9 common formats, got ${checks().filter((input) => input.checked).length}`);
+        const checkByLabel = (label) => [...settings.querySelectorAll(".barcode-check")].find((item) => item.textContent.includes(label))?.querySelector("input");
+        if (!checkByLabel("Code 128")?.checked || !checkByLabel("QR Code")?.checked || checkByLabel("Matrix 2 of 5")?.checked || checkByLabel("POSTNET")?.checked) throw new Error("default common/less-common barcode selection mismatch");
+        const settingsButton = (label) => [...settings.querySelectorAll(".barcode-settings-actions button")].find((item) => item.textContent.trim() === label);
+        settingsButton("Enable all").click();
+        await sleep(150);
+        if (checks().filter((input) => input.checked).length !== 35) throw new Error("Enable all did not check every barcode");
+        const storedAll = JSON.parse(win.localStorage.getItem("sld.enabledBarcodes") || "[]");
+        if (!Array.isArray(storedAll) || storedAll.length !== 35) throw new Error("sld.enabledBarcodes not saved for Enable all");
+        [...settings.querySelectorAll(".modal-foot .btn")].find((item) => item.textContent.trim() === "Close").click();
+        await waitFor(() => !modal(doc, "Settings"), 5000, "settings close");
+        log("BARCODE SYMBOLOGY SETTINGS DEFAULT 9 COMMON + ENABLE ALL 35 OK", "ok");
+
+        // The barcode inspector lists every enabled SATO 1D/2D symbology.
+        palette(doc, "Barcode").click();
+        await waitFor(() => [...doc.querySelectorAll(".inspector-section .field span")].some((item) => item.textContent.trim() === "Symbology"), 5000, "barcode inspector");
+        const symSelect = [...doc.querySelectorAll(".inspector-section .field")].find((item) => item.querySelector("span")?.textContent.trim() === "Symbology")?.querySelector("select");
+        const optionIds = [...symSelect.options].map((option) => option.value);
+        const missing = CASES.map(([id]) => id).filter((id) => !optionIds.includes(id));
+        if (missing.length) throw new Error(`missing symbologies in inspector: ${missing.join(", ")}`);
+        if (!optionIds.includes("gs1databar") || !optionIds.includes("pdf417") || !optionIds.includes("aztec")) throw new Error("existing symbologies disappeared");
+        log(`BARCODE INSPECTOR LISTS ${optionIds.length} SYMBOLOGIES (incl. ${CASES.length} new SATO types)`, "ok");
+
+        // Import a v3 template containing every new symbology, then verify the
+        // Konva canvas did not draw any "Cannot encode" placeholder.
+        const elements = CASES.map(([sym, data], index) => {
+          const col = index % 3;
+          const row = Math.floor(index / 3);
+          return {
+            id: `el_${sym}`,
+            type: "barcode",
+            name: sym,
+            x: 5 + col * 78,
+            y: 5 + row * 32,
+            w: 66,
+            h: 26,
+            rotation: 0,
+            z: index + 1,
+            style: { color: "#111827" },
+            barcode: { symbology: sym, data, showText: false, quietZoneMm: 0 },
+          };
+        });
+        const template = {
+          schemaVersion: 3,
+          id: "tpl_sato_barcodes",
+          name: "SATO Barcode Matrix",
+          version: 1,
+          size: { widthMm: 245, heightMm: 230 },
+          dpi: 203,
+          layout: { media: "label", orientation: "landscape", mediaWidthMm: 245, mediaHeightMm: 230 },
+          pages: [{ id: "pg_barcodes", name: "Barcodes", elements, groups: [] }],
+        };
+        const input = doc.querySelector('input[type="file"][accept*=".sld"]');
+        const transfer = new win.DataTransfer();
+        transfer.items.add(new win.File([JSON.stringify(template)], "sato-barcodes.sld", { type: "application/json" }));
+        input.files = transfer.files;
+        input.dispatchEvent(new win.Event("change", { bubbles: true }));
+        await waitFor(() => (doc.querySelector(".editor-statusbar .status-app")?.textContent || "").includes("Opened sato-barcodes.sld"), 10000, "template opened");
+        await waitFor(() => doc.querySelectorAll(".layer-row").length === CASES.length, 10000, "barcode layers");
+        await sleep(900);
+
+        // Error placeholders use the solid #fff1f2 fill. Scan all canvas layers.
+        function pinkPixels() {
+          let count = 0;
+          for (const canvas of doc.querySelectorAll("canvas")) {
+            let ctx;
+            try { ctx = canvas.getContext("2d"); } catch { continue; }
+            if (!ctx || !canvas.width || !canvas.height) continue;
+            let data;
+            try { data = ctx.getImageData(0, 0, canvas.width, canvas.height).data; } catch { continue; }
+            for (let i = 0; i < data.length; i += 4) {
+              if (data[i] >= 250 && data[i + 1] >= 236 && data[i + 1] <= 246 && data[i + 2] >= 237 && data[i + 2] <= 247) count++;
+            }
+          }
+          return count;
+        }
+        const pink = pinkPixels();
+        if (pink > 30) throw new Error(`canvas still shows ${pink} error-placeholder pixels (a barcode failed to render on canvas)`);
+        log(`KONVA CANVAS RENDERED ALL ${CASES.length} NEW SYMBOLOGIES (no error placeholders)`, "ok");
+
+        // Validation through Go/WASM must accept every new symbology.
+        toolbarIcon(doc, "Validate").click();
+        const validation = await waitFor(() => modal(doc, "Validation"), 5000, "validation modal");
+        await waitFor(() => validation.textContent.includes("No issues") || validation.querySelector(".validation-row"), 15000, "validation result");
+        if (validation.querySelector(".error-box")) throw new Error(`validation error: ${validation.querySelector(".error-box").textContent}`);
+        const invalidText = validation.textContent;
+        if (invalidText.includes("Barcode data is invalid") || invalidText.includes("unsupported symbology")) throw new Error(`WASM validation rejected new barcodes: ${invalidText}`);
+        [...validation.querySelectorAll(".modal-foot .btn")].find((item) => item.textContent.trim() === "Close").click();
+        await waitFor(() => !modal(doc, "Validation"), 5000, "validation close");
+        log("GO/WASM VALIDATION ACCEPTED ALL NEW SYMBOLOGIES", "ok");
+
+        // Preview renders every new symbology through the shared Go renderer.
+        action(doc, "Preview").click();
+        const preview = await waitFor(() => modal(doc, "Preview"), 10000, "preview modal");
+        await waitFor(() => preview.querySelector("img")?.naturalWidth > 0 && !preview.querySelector(".preview-updating"), 30000, "preview image");
+        if (preview.querySelector(".error-box")) throw new Error(`preview failed: ${preview.querySelector(".error-box").textContent}`);
+        const previewImg = preview.querySelector("img");
+        log(`GO/WASM PREVIEW OK ${previewImg.naturalWidth}x${previewImg.naturalHeight} for all new barcodes`, "ok");
+        [...preview.querySelectorAll(".modal-foot .btn")].find((item) => item.textContent.trim() === "Close").click();
+        await waitFor(() => !modal(doc, "Preview"), 5000, "preview close");
+
+        // PDF export should embed/render all new barcodes without error.
+        const downloads = [];
+        const captures = new Map();
+        const origCreate = win.URL.createObjectURL.bind(win.URL);
+        win.URL.createObjectURL = (blob) => { const url = origCreate(blob); captures.set(url, blob); return url; };
+        win.HTMLAnchorElement.prototype.click = function () { if (this.download) downloads.push({ name: this.download, blob: captures.get(this.href) }); };
+        action(doc, "Export").click();
+        const exportModal = await waitFor(() => modal(doc, "Export"), 5000, "export modal");
+        [...exportModal.querySelectorAll(".modal-foot .btn")].find((item) => item.textContent.trim() === "Export").click();
+        await waitFor(() => downloads.length > 0, 30000, "PDF download");
+        const pdf = downloads[0];
+        if (!pdf.blob || pdf.blob.size < 10000 || !pdf.name.endsWith(".pdf")) throw new Error(`PDF export failed: ${pdf.name} ${pdf.blob?.size}`);
+        const bytes = new Uint8Array(await pdf.blob.slice(0, 5).arrayBuffer());
+        if (String.fromCharCode(...bytes) !== "%PDF-") throw new Error("PDF header missing");
+        log(`PDF EXPORT OK ${pdf.name} ${pdf.blob.size} bytes`, "ok");
+
+        // Hide less-common formats again; existing hidden symbology still shows in inspector.
+        toolbarIcon(doc, "Settings").click();
+        settings = await waitFor(() => modal(doc, "Settings"), 5000, "settings modal 2");
+        [...settings.querySelectorAll(".barcode-settings-actions button")].find((item) => item.textContent.trim() === "Common only").click();
+        await sleep(150);
+        if ([...settings.querySelectorAll(".barcode-check input")].filter((input) => input.checked).length !== 9) throw new Error("Common only did not restore 9 common formats");
+        if (JSON.parse(win.localStorage.getItem("sld.enabledBarcodes") || "[]").length !== 9) throw new Error("Common only not saved");
+        [...settings.querySelectorAll(".barcode-check")].find((item) => item.textContent.includes("POSTNET")).querySelector("input").click();
+        await sleep(120);
+        if (JSON.parse(win.localStorage.getItem("sld.enabledBarcodes") || "[]").length !== 10) throw new Error("individual barcode toggle not saved");
+        [...settings.querySelectorAll(".modal-foot .btn")].find((item) => item.textContent.trim() === "Close").click();
+        await waitFor(() => !modal(doc, "Settings"), 5000, "settings close 2");
+        const layerRow = (name) => [...doc.querySelectorAll(".layer-row .layer-main")].find((item) => item.textContent.includes(name));
+        layerRow("matrix2of5").click();
+        await waitFor(() => [...doc.querySelectorAll(".inspector-section .field span")].some((item) => item.textContent.trim() === "Symbology"), 5000, "matrix inspector");
+        const hiddenSelect = [...doc.querySelectorAll(".inspector-section .field")].find((item) => item.querySelector("span")?.textContent.trim() === "Symbology")?.querySelector("select");
+        const hiddenOptions = [...hiddenSelect.options].map((option) => option.value);
+        if (!hiddenOptions.includes("matrix2of5")) throw new Error("current hidden symbology missing from inspector");
+        if (hiddenOptions.includes("maxicode")) throw new Error("other hidden symbology should not be listed");
+        if (hiddenOptions.length !== 11) throw new Error(`expected 9 common + current matrix2of5 + enabled postnet options, got ${hiddenOptions.length}`);
+        log("COMMON ONLY + INDIVIDUAL TOGGLE + HIDDEN CURRENT SYMBOLOGY KEPT OK", "ok");
+
+        // Inspector validation and "Use sample" works for a new symbology.
+        layerRow("postnet").click();
+        await waitFor(() => [...doc.querySelectorAll(".inspector-section .field span")].some((item) => item.textContent.trim() === "Symbology"), 5000, "postnet inspector");
+        const dataInput = [...doc.querySelectorAll(".inspector-section .field")].find((item) => item.querySelector("span")?.textContent.trim() === "Data / token")?.querySelector("input");
+        setInput(dataInput, "1234");
+        await waitFor(() => doc.querySelector(".barcode-error")?.textContent.includes("POSTNET needs"), 5000, "postnet validation error");
+        [...doc.querySelectorAll(".inspector-section .btn")].find((item) => item.textContent.trim() === "Use sample").click();
+        await waitFor(() => !doc.querySelector(".barcode-error") && dataInput.value === "01234", 5000, "postnet sample restored");
+        log("INSPECTOR VALIDATION + USE SAMPLE OK (POSTNET)", "ok");
+
+        // Bookland accepts ISBN-10 as well as hyphenated ISBN-13.
+        layerRow("bookland").click();
+        await waitFor(() => [...doc.querySelectorAll(".inspector-section .field span")].some((item) => item.textContent.trim() === "Symbology"), 5000, "bookland inspector");
+        const bookInput = [...doc.querySelectorAll(".inspector-section .field")].find((item) => item.querySelector("span")?.textContent.trim() === "Data / token")?.querySelector("input");
+        setInput(bookInput, "156581231X");
+        await sleep(200);
+        if (doc.querySelector(".barcode-error")) throw new Error(`ISBN-10 rejected: ${doc.querySelector(".barcode-error").textContent}`);
+        log("BOOKLAND ISBN-10 ACCEPTED OK", "ok");
+
+        document.body.dataset.state = "done";
+        document.title = "DONE";
+      } catch (error) {
+        log(`ERROR ${error.stack || error.message}`, "err");
+        document.body.dataset.state = "error";
+        document.title = "ERROR";
+      }
+    });
+  </script>
+</body>
+</html>

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-const CACHE = "sld-pwa-v1.2.1";
+const CACHE = "sld-pwa-v1.3.0";
 const ASSETS = [
   "/",
   "/index.html",

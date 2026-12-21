@@ -171,8 +171,8 @@ Toolbar kiểu desktop, 2 dòng:
 ```text
 Line 1: New · Open · Save · Save As · Export · Print
         Undo · Redo · Cut · Copy · Paste · Duplicate · Delete
-        Data
-        Panels L/R · Validate · Setup · Maximize · Agent · Help  (icon-only right)
+        Data · SVG Icons
+        Panels L/R · Validate · Settings · Setup · Maximize · Agent · Help  (icon-only right)
 
 Line 2 (no selection):
         Grid · Rulers · Snap · Zoom · Fit · Canvas hint · Select all
@@ -185,7 +185,15 @@ Line 2 (object selected):
 - Utility buttons bên phải được icon hóa; hai nút cạnh Validate bật/tắt panel Objects và Properties.
 - DPI có preset 203/300/600 và tùy chọn Custom (72–1200).
 - Line 2 thay đổi theo object đang chọn.
-- Bỏ Carbon design system: `src/app.css` dùng token riêng (màu teal `#0f766e` giống desktop), modal/status bar/panel phẳng, không phụ thuộc `--cds-*`.
+- Bỏ Carbon design system: `src/app.css` dùng token riêng, modal/status bar/panel phẳng, không phụ thuộc `--cds-*`.
+- Color scheme (1.3.0): chọn trong **Settings** (About có nút mở nhanh Settings…) — **Teal** (`#0f766e`), **Ocean** (`#2563eb`), **Graphite** (`#334155`); lưu `localStorage` `sld.themeProfile`, áp dụng cho CSS, meta theme-color và Konva UI (grid/ruler/selection).
+- SVG Icons (1.3.0): nút **SVG Icons** cạnh Data mở dialog tra cứu **Tabler Icons 3.60.0** (5.636 outline + 1.373 filled, tìm theo tên/tag/category, offline qua `/tabler-icons/catalog.json`); click để chèn image element SVG vào template. WASM render/export đã hỗ trợ rasterize SVG; agent cũ nhận PNG rasterized cho tương thích.
+- Template mặc định `fixed-assets`: `Warranty date` tăng lên 9pt đồng bộ với `Next service date`.
+- Multi-page templates (1.3.0, advanced, mặc định tắt): bật trong **Settings → Advanced → Multi-page templates**. Sheet tabs dưới canvas để chọn/rename (double-click)/add/duplicate/delete/move trái-phải; mỗi page có thể override size, DPI, orientation/layout (dấu • trên tab) trong **Page setup**, trong khi template vẫn có default size/DPI/layout dùng chung. Tất cả page dùng chung một nguồn record/data; serial/code rule vẫn ở cấp template. Preview có page selector, Validation gom issue/missing field của mọi page và nhảy sang page chứa lỗi.
+- Multi-page schema: một schema duy nhất `schemaVersion: 3` với `pages[]` (single-page chỉ có 1 page); v2 cũ được migrate tự động khi load/import và mọi lần save/export ghi v3. Print/Export có chọn **Pages** (All/Current) và **Page order** (Record → Pages / Pages → Records); PDF nhiều page gộp thành một tài liệu (kể cả page khác kích thước), PNG/JPEG/SVG nhiều page/record đóng gói ZIP. Có cảnh báo khi page override/differ hoặc lệch printer profile; browser print bị chặn nếu các page đang chọn khác size/layout (dùng Export PDF hoặc agent print).
+- Dialog behavior (1.3.0): tất cả dialog trong PWA (App dialogs, Konva editor Setup/Preview/Help/Validation/Export/Data, Rich text và Table dialog) đóng khi click ra ngoài vùng dialog (backdrop) hoặc nhấn **Esc**, kể cả khi focus đang ở trong ô nhập liệu; click bên trong dialog không làm đóng.
+- Barcode visibility (1.3.0, Settings → **Barcode symbologies**, tương tự Desktop): mặc định chỉ bật 9 chuẩn **common** (Code 128/39, EAN-13/8, UPC-A/E, GS1-128, QR, Data Matrix); các chuẩn ít dùng (DataBar mở rộng, GS1 DataMatrix/QR, Postal, Matrix 2 of 5, Micro QR/rMQR, MaxiCode, MicroPDF417…) bật bằng checkbox hoặc **Enable all**, ẩn nhanh bằng **Common only**; lưu `localStorage` `sld.enabledBarcodes`, phải giữ ít nhất 1 chuẩn. Template đang dùng chuẩn bị ẩn vẫn hiển thị và giữ option hiện tại trong inspector. Help modal đã cập nhật đầy đủ Settings, barcode SATO, SVG Icons, multi-page, dialog và export/print.
+- Barcode standards (1.3.0, tham chiếu **SATO CL4NX/CL6NX — Usable Barcodes**): bổ sung đủ nhóm 1D/2D SATO liệt kê: **Industrial 2 of 5, Matrix 2 of 5, MSI, POSTNET, UPC/EAN Add-on, Bookland/ISBN, USPS Intelligent Mail (IMb), GS1 DataBar Truncated/Stacked/Stacked Omnidirectional/Expanded/Expanded Stacked, Micro QR, MicroPDF417, MaxiCode, GS1 Data Matrix, GS1 QR, rMQR** (các mã cũ UPC-A/E, JAN/EAN-13/8, Code 39/93/128, GS1-128, Codabar, ITF/ITF-14, GS1 DataBar Omnidirectional/Limited, QR, Data Matrix ECC200, PDF417, Aztec vẫn giữ nguyên). Canvas preview dùng BWIPP (`bwip-js`), còn WASM/Preview/PDF/SVG/browser print/agent dùng Go renderer chung (`DataMagik-ZPL-To-Image/barcode` + `shogo82148/qrcode` cho Micro QR/rMQR + encoder nội bộ cho Matrix 2 of 5/EAN add-on/Bookland). Composite Symbols (CC-A/B/C) là nhóm riêng trong manual SATO, chưa bổ sung ở bước này.
 - Maximize (F11) phủ kín viewport; status bar luôn sát đáy.
 - Size preset áp dụng theo Orientation hiện tại; đổi preset luôn khớp chiều ngang/dọc.
 - Template setup đã bỏ metadata/Revision (không dùng khi render web); Code generator chỉ còn Pattern/Start/Step/Padding và được áp dụng khi export/print.
@@ -211,9 +219,9 @@ Line 2 (object selected):
 - Printer settings (agent): danh sách profile + New printer; lưu display name, paper size, DPI preset/custom, language ZPL/TSPL/ZPL raster, connection TCP 9100 / Windows spooler / USB-parallel / file sink, darkness, speed, offset X/Y, media sensor, gap/mark; Save/Test/Reset/Set default/Delete.
 - Browser print có Page setup riêng: A4/A5/Letter/4×6/Custom, Portrait/Landscape, DPI preset/custom và margin T/R/B/L. Label được căn giữa vùng in; không dùng darkness/speed/offset/gap của agent profile.
 - Label profile dùng Agent print: full pkg/print áp dụng paper size, DPI, darkness, speed, offset, media sensor; hỗ trợ ZPL native, ZPL raster và TSPL native qua TCP/spooler/USB/file.
-- Profile lưu tại agent (`printers.json` cạnh token), tồn tại qua restart; agent v1.2.1. Generic/browser profile bị loại khỏi agent khi migrate. Windows mặc định chỉ seed Network TCP; New printer mặc định Windows printer queue.
+- Profile lưu tại agent (`printers.json` cạnh token), tồn tại qua restart; agent v1.3.0. Generic/browser profile bị loại khỏi agent khi migrate. Windows mặc định chỉ seed Network TCP; New printer mặc định Windows printer queue.
 - Trạng thái lưu/import/agent/export/print tiến độ (ví dụ `Preparing browser print 12/50…`, `Printing 4/50 via agent…`) nằm ở status bar; button bị disable trong lúc xử lý. Status bar không còn nút Preview (Preview đã có ở toolbar); trạng thái agent nằm góc phải, sau `Snap on`.
-- Custom font upload: TTF/OTF được lưu trong IndexedDB (`sld-pwa-fonts`), tự load lại sau reload, dùng cho canvas/WASM Preview/PDF/SVG/browser print; xoá font có confirm. Trước khi agent print, PWA sync các custom font đang dùng qua `POST /v1/fonts` (agent v1.2.1+).
+- Custom font upload: TTF/OTF được lưu trong IndexedDB (`sld-pwa-fonts`), tự load lại sau reload, dùng cho canvas/WASM Preview/PDF/SVG/browser print; xoá font có confirm. Trước khi agent print, PWA sync các custom font đang dùng qua `POST /v1/fonts` (agent v1.2.1+, hiện tại 1.3.0).
 - Dynamic data profiles: connection fields + query + formats JSON được lưu local (`sld.dataProfiles`); password không lưu. Chọn profile để điền lại nhanh, Load via agent thành công sẽ tự lưu/cập nhật profile.
 - Offline pack trong Help: tải WASM renderer + Latin fonts vào Cache Storage; sau đó Preview/Export/browser print hoạt động offline. CJK fonts vẫn load on-demand.
 - Status bar có nút chuyển record `« ‹ Data · 3/50 › »`; đổi record cập nhật canvas/validation ngay, đồng bộ với Preview.
@@ -308,11 +316,11 @@ Agent query guard:
 
 ## Security hardening (single-user)
 
-Agent v1.2.1 hardens the local link while keeping the single-user flow:
+Agent v1.3.0 keeps the local-link hardening from v1.2.1 while keeping the single-user flow:
 
 - Pair code generated automatically is single-use and expires after 15 minutes; `/v1/pair` is rate-limited (8 failed attempts/minute, 60s lockout). `-pair-code` is intended for development/tests.
 - `POST /v1/token/rotate` (authenticated) rotates and persists the bearer token; PWA Agent dialog has **Rotate token**.
-- CORS allowlist: loopback/localhost origins are allowed automatically. Production release builds bake the PWA origin(s) via `defaultAllowedOrigins` (`scripts/build-agent-release.sh https://labeldesign.coresystem.vn 1.2.1`), so end users do not pass flags. `-allowed-origins` remains available for dev/extra origins. Disallowed Origins receive 403.
+- CORS allowlist: loopback/localhost origins are allowed automatically. Production release builds bake the PWA origin(s) via `defaultAllowedOrigins` (`scripts/build-agent-release.sh https://labeldesign.coresystem.vn 1.3.0`), so end users do not pass flags. `-allowed-origins` remains available for dev/extra origins. Disallowed Origins receive 403.
 - Dynamic data: SQLite paths must resolve under `-sqlite-roots` (default: agent working directory + jobs directory); SQL Server hosts must be listed in `-sql-hosts`; queries get `-query-timeout` (default 15s), max 4000 chars, no comments/semicolon/multiple statements/DML/DDL keywords. `-sql-trust-cert` is false by default for SQL Server TLS validation.
 - Print: `/v1/print` rejects TCP address override (use saved printer profiles); job files are `0600` and jobs dir `0700`.
 - Font sync `/v1/fonts`: max 8 fonts, 32 MB decoded total per request.
@@ -323,7 +331,7 @@ Start agent examples:
 Production release build (bakes the origin into the exe; include `start-agent.cmd` + SHA256SUMS in the GitHub release):
 
 ```bash
-scripts/build-agent-release.sh https://labeldesign.coresystem.vn 1.2.1
+scripts/build-agent-release.sh https://labeldesign.coresystem.vn 1.3.0
 ```
 
 End-user flow:
@@ -353,8 +361,8 @@ cd pwa
 - Output directory là `web/`, không có build step trên Pages: deploy bản đã build sẵn (Windows/Linux Go toolchain không cần có trên CI).
 - Cloudflare cung cấp HTTPS nên không cần self-signed cert cho PWA. PWA build với base `/` và deploy tại `/`; `web/_headers` áp dụng cho `/*`.
 - Custom domain `labeldesign.coresystem.vn`: Pages project → Custom domains → thêm domain, sau đó trỏ CNAME `labeldesign` về `<project>.pages.dev` (proxied) trong zone `coresystem.vn`.
-- Agent binary không nằm trong Pages bundle; Agent dialog trỏ tới release `pwa-v1.2.1` (Windows/Linux asset chọn theo OS).
-- Release `pwa-v1.2.1` phát hành kèm `sld-agent-windows-amd64.zip`, `sld-agent-linux-amd64.tar.gz` và `SHA256SUMS`. PWA link trực tiếp tới asset đã pin theo tag.
+- Agent binary không nằm trong Pages bundle; Agent dialog trỏ tới release `pwa-v1.3.0` (Windows/Linux asset chọn theo OS).
+- Release `pwa-v1.3.0` phát hành kèm `sld-agent-windows-amd64.zip`, `sld-agent-linux-amd64.tar.gz` và `SHA256SUMS`. PWA link trực tiếp tới asset đã pin theo tag.
 - Mỗi lần deploy bump `CACHE` trong `web/sw.js`; PWA sẽ hiện banner cập nhật thay vì tự reload khi đang thiết kế.
 
 ## Test tự động
@@ -398,6 +406,33 @@ google-chrome --headless=new --no-sandbox --disable-gpu \
 
 # Web fonts + CJK on demand
 # mở http://127.0.0.1:8080/test/pwa-fonts.html
+
+# PWA 1.3.0 themes + SVG icons
+google-chrome --headless=new --no-sandbox --disable-gpu \
+  --user-data-dir=/tmp/sld-pwa-chrome-130 \
+  --virtual-time-budget=120000 \
+  --dump-dom 'http://127.0.0.1:8080/test/pwa-130.html'
+
+# PWA 1.3.0 multi-page templates
+google-chrome --headless=new --no-sandbox --disable-gpu \
+  --user-data-dir=/tmp/sld-pwa-chrome-mp \
+  --virtual-time-budget=180000 \
+  --dump-dom 'http://127.0.0.1:8080/test/pwa-multipage.html'
+
+# PWA 1.3.0 SATO 1D/2D barcodes
+google-chrome --headless=new --no-sandbox --disable-gpu \
+  --user-data-dir=/tmp/sld-pwa-chrome-barcodes \
+  --virtual-time-budget=180000 \
+  --dump-dom 'http://127.0.0.1:8080/test/pwa-barcodes.html'
+
+# PWA 1.3.0 dialog close (Esc + backdrop)
+google-chrome --headless=new --no-sandbox --disable-gpu \
+  --user-data-dir=/tmp/sld-pwa-chrome-dialogs \
+  --virtual-time-budget=180000 \
+  --dump-dom 'http://127.0.0.1:8080/test/pwa-dialogs.html'
+
+# Agent SATO barcode print test (agent running with -pair-code 123456 and file sink)
+# mở http://127.0.0.1:8080/test/agent-barcodes.html?code=123456
 
 # HTTPS static -> localhost agent
 ./scripts/https-dev.sh
@@ -459,7 +494,25 @@ Môi trường test:
 | Editor: SVG favicon + 2-row toolbar | PASS |
 | Editor: panel toggles L/R | PASS |
 | Editor: Custom DPI 450 | PASS |
-| Editor: About v1.2.1 + Help desktop link | PASS |
+| Editor: About v1.3.0 + Help desktop link | PASS |
+| PWA 1.3.0: Settings theme Teal/Ocean/Graphite + multi-page off by default | PASS |
+| PWA 1.3.0: SVG Icons search/insert (outline/filled) + WASM preview | PASS |
+| PWA 1.3.0: multi-page tabs rename/add/duplicate/delete/reorder | PASS |
+| PWA 1.3.0: page override 80×50mm 300dpi + print/export warnings | PASS |
+| PWA 1.3.0: multi-page preview switch + validation aggregation/cross-page jump | PASS |
+| PWA 1.3.0: mixed-size multi-page PDF + PNG ZIP page/record order + current-page scope | PASS |
+| PWA 1.3.0: browser print block on mixed pages, current/all pages, reload v3 restore | PASS |
+| PWA 1.3.0: v2 template migration → v3 save/export | PASS |
+| PWA 1.3.0: all PWA/editor/rich/table dialogs close on Esc + backdrop, inside click safe | PASS |
+| PWA 1.3.0: SATO 1D/2D barcodes list 35 symbologies, Konva canvas render 18 new types | PASS |
+| PWA 1.3.0: SATO barcodes Go/WASM validation + preview + PDF export | PASS |
+| PWA 1.3.0: POSTNET inspector validation/use sample + Bookland ISBN-10 | PASS |
+| PWA 1.3.0: Settings barcode checkboxes default 9 common, Enable all 35, Common only + individual toggle + hidden current symbology kept | PASS |
+| PWA 1.3.0: Help content updated (Settings, SATO barcodes, SVG Icons, multi-page) | PASS |
+| Agent 1.3.0 release build: static Linux + Windows artifacts (`build/agent-release`), go test/vet | PASS |
+| Agent + SATO barcodes: 18 new formats printed via agent file sink (native ZPL fallback + ZPL raster), Linux local | PASS — 494870 / 900700 bytes |
+| Windows 11 VM `.150`: new agent health platform=windows, Edge headless pairs and prints SATO barcodes native+raster | PASS — identical byte sizes |
+| Windows 11 VM `.150`: Edge headless PWA Windows agent UI — spool+tcp options, Microsoft Print to PDF queue save/test/delete | PASS |
 | Editor: Print dialog grouped controls | PASS |
 | Agent: full pkg/print native/raster label print | PASS |
 | Agent: TCP/spooler/USB connections, no generic agent profile | PASS |
@@ -510,7 +563,7 @@ Môi trường test:
 | Editor: Excel worksheet picker/source persists after reload | PASS |
 | Editor: Column format dialog cho static data (C-ALPHA / 12 pcs) + persist sau reload | PASS |
 | Editor: Column format dialog cho dynamic rows (x-alpha / 12 units) | PASS |
-| Editor: custom font sync `/v1/fonts` trước agent print (agent v1.2.1) | PASS |
+| Editor: custom font sync `/v1/fonts` trước agent print (agent v1.2.1+) | PASS |
 | Agent security: CORS disallowed 403, pair reuse blocked, token rotate, old token 401 | PASS |
 | Agent security: SQLite root escape, DML query, SQL host allowlist, address override, font limit | PASS |
 | PWA: CSP `_headers` editor + WASM + CSV/format works | PASS |

@@ -157,9 +157,17 @@
   function apply() {
     onapply(table)
   }
+  function handleDialogKey(event: KeyboardEvent) {
+    if (event.key === 'Escape' && !event.defaultPrevented) {
+      event.preventDefault()
+      oncancel()
+    }
+  }
+
 </script>
 
-<div class="modal-backdrop" onwheel={(e) => e.stopPropagation()}>
+<svelte:window onkeydown={handleDialogKey} />
+<div class="modal-backdrop" onwheel={(e) => e.stopPropagation()} onclick={(e) => { if (e.target === e.currentTarget) oncancel() }}>
   <div class="modal table-dialog" role="dialog" tabindex="-1" aria-modal="true" aria-label="Edit table">
     <header class="modal-head">
       <div>
@@ -272,7 +280,7 @@
   .tbl-scope-row .icon-btn { width: var(--control-h-sm); height: var(--control-h-sm); }
   .tbl-scope-row .btn { padding: 0 8px; }
   .tbl-tab:last-child { border-right: 0; }
-  .tbl-tab.active { background: #f0fdfa; color: var(--brand); font-weight: 700; }
+  .tbl-tab.active { background: color-mix(in srgb, var(--brand) 8%, #fff); color: var(--brand); font-weight: 700; }
   .tbl-sep { width: 1px; height: 20px; background: var(--line); margin: 0 3px; }
   .tbl-grid { display: grid; gap: 1px; background: #cfd8e3; border: 1px solid #cfd8e3; max-height: calc(100vh - 330px); overflow: auto; }
   .tbl-corner, .tbl-col, .tbl-row-height { background: #f1f5f9; display: flex; align-items: center; justify-content: center; gap: 2px; padding: 3px; }
@@ -283,5 +291,5 @@
     outline: none; line-height: 1.35;
   }
   .tbl-cell.header { background: #eef2f7; font-weight: 650; }
-  .tbl-cell.active { box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--brand) 55%, transparent); background: #f7fffd; }
+  .tbl-cell.active { box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--brand) 55%, transparent); background: color-mix(in srgb, var(--brand) 4%, #fff); }
 </style>

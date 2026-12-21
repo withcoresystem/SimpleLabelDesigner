@@ -201,9 +201,17 @@
       error = `Could not open rich text editor: ${err instanceof Error ? err.message : String(err)}`
     }
   })
+  function handleDialogKey(event: KeyboardEvent) {
+    if (event.key === 'Escape' && !event.defaultPrevented) {
+      event.preventDefault()
+      oncancel()
+    }
+  }
+
 </script>
 
-<div class="modal-backdrop" onwheel={(e) => e.stopPropagation()}>
+<svelte:window onkeydown={handleDialogKey} />
+<div class="modal-backdrop" onwheel={(e) => e.stopPropagation()} onclick={(e) => { if (e.target === e.currentTarget) oncancel() }}>
   <div class="modal rich-dialog" role="dialog" tabindex="-1" aria-modal="true" aria-label="Edit rich text">
     <header class="modal-head">
       <div>
@@ -276,7 +284,7 @@
     border-radius: var(--control-radius); display: inline-flex; align-items: center; justify-content: center; padding: 0 5px; font-size: 12px;
   }
   .rt-btn:hover { background: #f1f5f9; border-color: var(--line); }
-  .rt-btn.active { background: #ccfbf1; border-color: color-mix(in srgb, var(--brand) 35%, #fff); color: var(--brand); }
+  .rt-btn.active { background: color-mix(in srgb, var(--brand) 16%, #fff); border-color: color-mix(in srgb, var(--brand) 35%, #fff); color: var(--brand); }
   .rt-btn.wide { width: auto; padding: 0 7px; font-size: 10.5px; border-color: var(--line); background: #fff; }
   .rt-sep { width: 1px; height: 20px; background: var(--line); margin: 0 3px; }
   .rt-font { width: 150px; height: var(--control-h-sm); min-height: var(--control-h-sm); padding: 3px 6px; font-size: var(--control-font-sm); }

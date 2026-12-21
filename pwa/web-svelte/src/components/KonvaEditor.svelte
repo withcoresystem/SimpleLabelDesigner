@@ -10,13 +10,16 @@
   import { api, ApiError } from '../lib/api'
   import {
     BARCODE_DEFS,
+    DEFAULT_BARCODE_IDS,
     barcodeDef,
+    barcodeEncodeData,
     barcodeIs2D,
     barcodeSample,
     barcodeSupportsErrorCorrection,
     validateBarcodeData,
   } from '../lib/barcodes'
   import Icon from './Icon.svelte'
+  import { brandColor, brandRgba } from '../lib/themes'
   import RichTextDialog from './RichTextDialog.svelte'
   import TableDialog from './TableDialog.svelte'
   import type {
@@ -24,7 +27,7 @@
     BarcodeSymbology,
     Connector,
     LayerGroup,
-    TemplateDoc,
+    EditorDoc,
     TemplateElement,
     TextRun,
     ValidationIssue,
@@ -49,16 +52,33 @@
     dataRecords = [],
     onrecordchange,
     oncapabilities,
+    theme = 'teal',
+    pages = [],
+    pageIndex = 0,
+    pageEntries = [],
+    multiPageEnabled = false,
+    enabledBarcodes = DEFAULT_BARCODE_IDS,
+    blockedByAppModal = false,
+    focusElementId = '',
+    onFocusDone,
+    onFocusElement,
+    onSelectPage,
+    onAddPage,
+    onDuplicatePage,
+    onMovePage,
+    onDeletePage,
+    onRenamePage,
+    onPageSettings,
   }: {
-    doc: TemplateDoc
+    doc: EditorDoc
     templateId: string
     permissions?: string[]
     onpreview?: () => void
     previewing?: boolean
-    onchange: (doc: TemplateDoc) => void
+    onchange: (doc: EditorDoc) => void
     onthumbnail: (dataUrl: string) => void
     onerror?: (message: string) => void
-    onready?: (api: Record<string, () => void>) => void
+    onready?: (api: Record<string, (...args: any[]) => any>) => void
     appStatus?: string
     agentStatus?: string
     leftPanelOpen?: boolean
@@ -68,6 +88,23 @@
     dataRecords?: Record<string, unknown>[]
     onrecordchange?: (index: number) => void
     oncapabilities?: (caps: { canUndo: boolean; canRedo: boolean; hasSelection: boolean; canPaste: boolean }) => void
+    theme?: string
+    pages?: Array<{ id: string; name: string; overridden?: boolean }>
+    pageIndex?: number
+    pageEntries?: Array<{ index: number; name: string; doc: EditorDoc }>
+    multiPageEnabled?: boolean
+    enabledBarcodes?: string[]
+    blockedByAppModal?: boolean
+    focusElementId?: string
+    onFocusDone?: () => void
+    onFocusElement?: (pageIndex: number, elementId: string) => void
+    onSelectPage?: (index: number) => void
+    onAddPage?: () => void
+    onDuplicatePage?: () => void
+    onMovePage?: (delta: number) => void
+    onDeletePage?: () => void
+    onRenamePage?: (index: number, name: string) => void
+    onPageSettings?: () => void
   } = $props()
 
   const ASSET_BASE = ((import.meta as unknown as { env?: { BASE_URL?: string } }).env?.BASE_URL || '/').replace(/\/?$/, '/')
@@ -109,6 +146,7 @@
   let previewError = $state('')
   let previewRows = $state<Record<string, unknown>[]>([])
   let previewIndex = $state(0)
+  let previewPageIndex = $state(0)
   let previewHasData = $state(false)
   let previewSeq = 0
   let richEditorOpen = $state(false)
@@ -182,7 +220,8 @@
   const supportsLocalFonts = typeof window !== 'undefined' && typeof (window as unknown as { queryLocalFonts?: unknown }).queryLocalFonts === 'function'
   let settingsOpen = $state(false)
   let validationOpen = $state(false)
-  let validationIssues = $state<ValidationIssue[]>([])
+  type PageValidationIssue = ValidationIssue & { pageIndex?: number; pageName?: string }
+  let validationIssues = $state<PageValidationIssue[]>([])
   let validationError = $state('')
   let validationSeq = 0
   let validationTimer: ReturnType<typeof setTimeout> | undefined
@@ -191,6 +230,9 @@
   let exportBusy = $state(false)
   let exportError = $state('')
   let selectedGroupId = $state('')
+  let renamingPage = $state(-1)
+  let pageNameDraft = $state('')
+  let pageRenameInput = $state<HTMLInputElement>()
   let activeCell = $state<{ row: number; col: number } | null>(null)
   let groupNameDraft = $state('')
   let renamingGroupId = $state('')
@@ -210,6 +252,11 @@
   const labelW = $derived(doc.size?.widthMm || 100)
   const labelH = $derived(doc.size?.heightMm || 150)
   const selected = $derived(doc.elements.find((e) => e.id === selectedId) ?? null)
+  const visibleBarcodeDefs = $derived.by(() => {
+    const allowed = new Set(enabledBarcodes.length ? enabledBarcodes : DEFAULT_BARCODE_IDS)
+    const current = selected?.barcode?.symbology
+    return BARCODE_DEFS.filter((def) => allowed.has(def.id) || def.id === current)
+  })
   const layers = $derived([...doc.elements].sort((a, b) => (b.z || 0) - (a.z || 0)))
   const sampleRow = $derived(dataRows[dataRowIndex] ?? null)
 
@@ -242,13 +289,22 @@
     return [...fields]
   }
 
-  const missingDataFields = $derived.by(() => {
+  interface MissingFieldWarning {
+    elementId: string
+    elementName: string
+    field: string
+    knownColumn: boolean
+    pageIndex: number
+    pageName: string
+  }
+
+  function missingFieldsFor(elements: TemplateElement[], pIndex: number, pName: string): MissingFieldWarning[] {
     if (!sampleRow) return []
     const present = new Set(Object.keys(sampleRow).map((key) => key.toLowerCase()))
     const knownColumns = new Set(dataColumns.map((column) => column.name.toLowerCase()))
-    const missing: Array<{ elementId: string; elementName: string; field: string; knownColumn: boolean }> = []
+    const missing: MissingFieldWarning[] = []
     const seen = new Set<string>()
-    for (const element of doc.elements) {
+    for (const element of elements) {
       for (const field of elementDataFields(element)) {
         if (present.has(field.toLowerCase())) continue
         const key = `${element.id}|${field.toLowerCase()}`
@@ -259,10 +315,30 @@
           elementName: element.name || element.id || element.type,
           field,
           knownColumn: knownColumns.has(field.toLowerCase()),
+          pageIndex: pIndex,
+          pageName: pName,
         })
       }
     }
     return missing
+  }
+
+  const missingDataFields = $derived.by(() => {
+    const name = pages[pageIndex]?.name || `Page ${pageIndex + 1}`
+    return missingFieldsFor(doc.elements, pageIndex, name)
+  })
+
+  const validationPages = $derived(pageEntries?.length
+    ? pageEntries
+    : [{ index: pageIndex, name: pages[pageIndex]?.name || 'Page 1', doc }])
+
+  const allMissingDataFields = $derived.by(() => {
+    const out: MissingFieldWarning[] = []
+    for (const entry of validationPages) {
+      const elements = entry.index === pageIndex ? doc.elements : entry.doc.elements
+      out.push(...missingFieldsFor(elements || [], entry.index, entry.name))
+    }
+    return out
   })
   const groups = $derived([...(doc.groups || [])].sort((a, b) => {
     const az = Math.max(0, ...doc.elements.filter((e) => e.groupId === a.id).map((e) => e.z || 0))
@@ -288,12 +364,12 @@
     return selected ? [selected] : []
   })
 
-  function cloneDoc(): TemplateDoc {
+  function cloneDoc(): EditorDoc {
     // `doc` is a Svelte state proxy; structuredClone rejects proxies.
-    return JSON.parse(JSON.stringify(doc)) as TemplateDoc
+    return JSON.parse(JSON.stringify(doc)) as EditorDoc
   }
 
-  function commit(next: TemplateDoc, thumb = true) {
+  function commit(next: EditorDoc, thumb = true) {
     const serialized = JSON.stringify(next)
     if (historyIndex < 0 || history[historyIndex] !== serialized) {
       history = [...history.slice(0, historyIndex + 1), serialized].slice(-50)
@@ -303,18 +379,30 @@
     if (thumb) scheduleThumbnail()
   }
 
-  function scheduleValidation(content?: TemplateDoc) {
+  function scheduleValidation(content?: EditorDoc) {
     if (validationTimer) clearTimeout(validationTimer)
     validationTimer = setTimeout(() => { void refreshValidation(content) }, 900)
   }
 
-  async function refreshValidation(content?: TemplateDoc) {
+  async function refreshValidation(content?: EditorDoc) {
     const seq = ++validationSeq
     try {
-      const payload = content ? (JSON.parse(JSON.stringify(content)) as TemplateDoc) : cloneDoc()
-      const res = await api.validateTemplate(templateId, payload, sampleRow, dataRowIndex || 0)
+      const entries = validationPages
+      const activePayload = content ? (JSON.parse(JSON.stringify(content)) as EditorDoc) : cloneDoc()
+      const results = await Promise.all(entries.map(async (entry) => {
+        const payload = entry.index === pageIndex
+          ? activePayload
+          : JSON.parse(JSON.stringify(entry.doc)) as EditorDoc
+        const res = await api.validateTemplate(templateId, payload, sampleRow, dataRowIndex || 0)
+        return { entry, issues: Array.isArray(res?.issues) ? res.issues as ValidationIssue[] : [] }
+      }))
       if (seq !== validationSeq) return
-      validationIssues = Array.isArray(res?.issues) ? res.issues : []
+      const multi = entries.length > 1
+      validationIssues = results.flatMap(({ entry, issues }) => issues.map((issue) => ({
+        ...issue,
+        pageIndex: entry.index,
+        pageName: multi ? entry.name : undefined,
+      })))
       validationError = ''
     } catch (err) {
       if (seq !== validationSeq) return
@@ -328,10 +416,24 @@
     void refreshValidation()
   }
 
-  function gotoIssue(issue: ValidationIssue) {
-    if (!issue.elementId) return
-    selectElement(issue.elementId)
+  function gotoIssue(issue: PageValidationIssue) {
     validationOpen = false
+    if (!issue.elementId) return
+    if (issue.pageIndex !== undefined && issue.pageIndex !== pageIndex) {
+      onFocusElement?.(issue.pageIndex, issue.elementId)
+      return
+    }
+    selectElement(issue.elementId)
+  }
+
+  function gotoMissing(warning: MissingFieldWarning) {
+    validationOpen = false
+    dataOpen = false
+    if (warning.pageIndex !== pageIndex) {
+      onFocusElement?.(warning.pageIndex, warning.elementId)
+      return
+    }
+    selectElement(warning.elementId)
   }
 
   function openExport() {
@@ -370,7 +472,7 @@
   function restoreHistory(index: number) {
     if (index < 0 || index >= history.length) return
     historyIndex = index
-    const next = JSON.parse(history[index]) as TemplateDoc
+    const next = JSON.parse(history[index]) as EditorDoc
     if (!next.elements.some((e) => e.id === selectedId)) selectedId = ''
     onchange(next)
     scheduleThumbnail()
@@ -418,7 +520,22 @@
     }, 700)
   }
 
-  function bcidFor(sym: string) {
+  const RMQR_VERSIONS = [
+    'R7x43', 'R7x59', 'R7x77', 'R7x99', 'R7x139',
+    'R9x43', 'R9x59', 'R9x77', 'R9x99', 'R9x139',
+    'R11x27', 'R11x43', 'R11x59', 'R11x77', 'R11x99', 'R11x139',
+    'R13x27', 'R13x43', 'R13x59', 'R13x77', 'R13x99', 'R13x139',
+    'R15x43', 'R15x59', 'R15x77', 'R15x99', 'R15x139',
+    'R17x43', 'R17x59', 'R17x77', 'R17x99', 'R17x139',
+  ].sort((a, b) => {
+    const area = (value: string) => {
+      const [h, w] = value.slice(1).split('x').map(Number)
+      return h * w
+    }
+    return area(a) - area(b)
+  })
+
+  function bcidFor(sym: string, data = '') {
     switch (sym) {
       case 'code128': return 'code128'
       case 'code39': return 'code39'
@@ -432,11 +549,29 @@
       case 'codabar': return 'rationalizedCodabar'
       case 'gs1-128': return 'gs1-128'
       case 'gs1databar': return 'databaromni'
+      case 'gs1databartruncated': return 'databartruncated'
+      case 'gs1databarstacked': return 'databarstacked'
+      case 'gs1databarstackedomni': return 'databarstackedomni'
       case 'gs1databarlimited': return 'databarlimited'
+      case 'gs1databarexpanded': return 'databarexpanded'
+      case 'gs1databarexpandedstacked': return 'databarexpandedstacked'
+      case 'industrial2of5': return 'industrial2of5'
+      case 'matrix2of5': return 'matrix2of5'
+      case 'msi': return 'msi'
+      case 'postnet': return 'postnet'
+      case 'upcaddon': return data.trim().length === 2 ? 'ean2' : 'ean5'
+      case 'bookland': return 'ean13'
+      case 'uspsimb': return 'onecode'
       case 'qr': return 'qrcode'
+      case 'microqr': return 'microqrcode'
+      case 'rmqr': return 'rectangularmicroqrcode'
       case 'datamatrix': return 'datamatrix'
+      case 'gs1datamatrix': return 'gs1datamatrix'
       case 'pdf417': return 'pdf417'
+      case 'micropdf417': return 'micropdf417'
+      case 'maxicode': return 'maxicode'
       case 'aztec': return 'azteccode'
+      case 'gs1qr': return 'gs1qrcode'
       default: return 'code128'
     }
   }
@@ -468,6 +603,8 @@
       return group
     }
     const is2D = barcodeIs2D(spec.symbology)
+    const sym = spec.symbology
+    const encodeData = barcodeEncodeData(sym, data)
     const showText = spec.showText === true
     let quiet = Math.max(0, spec.quietZoneMm || 0) * PPM
     let innerW = Math.max(1, w - quiet * 2)
@@ -479,8 +616,8 @@
     const group = new Konva.Group({ width: w, height: h })
     try {
       const options: bwipjs.RenderOptions = {
-        bcid: bcidFor(spec.symbology),
-        text: data || ' ',
+        bcid: bcidFor(sym, encodeData),
+        text: encodeData || ' ',
         scale: 2,
         includetext: false,
         backgroundcolor: 'FFFFFF',
@@ -488,26 +625,51 @@
         // BWIPP omits the two mandatory Code 93 check characters unless this
         // flag is set. Without them phone scanners such as Cognex reject the
         // symbol even though desktop readers may still tolerate it.
-        ...(spec.symbology === 'code93' ? { includecheck: true } : {}),
+        ...(sym === 'code93' ? { includecheck: true } : {}),
+        ...(sym === 'msi' ? { includecheck: true, includecheckintext: false } : {}),
+        ...(sym === 'databarexpandedstacked' ? { segments: 4 } : {}),
+        ...(sym === 'maxicode' ? { mode: 4 } : {}),
       }
-      if (barcodeSupportsErrorCorrection(spec.symbology) && spec.errorCorrection) {
+      if (barcodeSupportsErrorCorrection(sym) && spec.errorCorrection) {
         ;(options as unknown as Record<string, unknown>).eclevel = spec.errorCorrection
+      } else if (sym === 'microqr') {
+        const level = String(spec.errorCorrection || '').toUpperCase()
+        ;(options as unknown as Record<string, unknown>).eclevel = ['L', 'M', 'Q'].includes(level) ? level : (level === 'H' ? 'Q' : 'M')
+      } else if (sym === 'rmqr') {
+        ;(options as unknown as Record<string, unknown>).eclevel = String(spec.errorCorrection || '').toUpperCase() === 'H' ? 'H' : 'M'
       }
-      bwipjs.toCanvas(canvas, options)
-      if (!is2D && spec.symbology === 'code93' && quiet === 0) {
-        const modules = Math.max(1, canvas.width / 2)
+      let activeCanvas = canvas
+      if (sym === 'rmqr') {
+        let rendered = false
+        for (const version of RMQR_VERSIONS) {
+          const trial = document.createElement('canvas')
+          try {
+            bwipjs.toCanvas(trial, { ...options, version } as bwipjs.RenderOptions)
+            activeCanvas = trial
+            rendered = true
+            break
+          } catch {
+            // Try the next (larger) rMQR version.
+          }
+        }
+        if (!rendered) throw new Error('rMQR data is too large')
+      } else {
+        bwipjs.toCanvas(activeCanvas, options)
+      }
+      if (!is2D && sym === 'code93' && quiet === 0) {
+        const modules = Math.max(1, activeCanvas.width / 2)
         quiet = w * 10 / (modules + 20)
         innerW = Math.max(1, w - quiet * 2)
       }
       if (is2D) {
-        const scale = Math.min(innerW / Math.max(1, canvas.width), availH / Math.max(1, canvas.height))
-        const dw = Math.max(1, canvas.width * scale)
-        const dh = Math.max(1, canvas.height * scale)
+        const scale = Math.min(innerW / Math.max(1, activeCanvas.width), availH / Math.max(1, activeCanvas.height))
+        const dw = Math.max(1, activeCanvas.width * scale)
+        const dh = Math.max(1, activeCanvas.height * scale)
         group.add(new Konva.Image({
-          image: canvas, x: quiet + (innerW - dw) / 2, y: (availH - dh) / 2, width: dw, height: dh,
+          image: activeCanvas, x: quiet + (innerW - dw) / 2, y: (availH - dh) / 2, width: dw, height: dh,
         }))
       } else {
-        group.add(new Konva.Image({ image: canvas, x: quiet, y: 0, width: innerW, height: availH }))
+        group.add(new Konva.Image({ image: activeCanvas, x: quiet, y: 0, width: innerW, height: availH }))
       }
       if (showText) {
         group.add(new Konva.Text({
@@ -802,7 +964,7 @@
       const major = Math.abs(x / 10 - Math.round(x / 10)) < 0.001
       gridGroup.add(new Konva.Line({
         points: [x * PPM, 0, x * PPM, totalH],
-        stroke: major ? 'rgba(15,118,110,.22)' : 'rgba(15,118,110,.11)',
+        stroke: major ? brandRgba(0.22) : brandRgba(0.11),
         strokeWidth: major ? 1 : 0.75, strokeScaleEnabled: false, listening: false,
       }))
     }
@@ -810,7 +972,7 @@
       const major = Math.abs(y / 10 - Math.round(y / 10)) < 0.001
       gridGroup.add(new Konva.Line({
         points: [0, y * PPM, totalW, y * PPM],
-        stroke: major ? 'rgba(15,118,110,.22)' : 'rgba(15,118,110,.11)',
+        stroke: major ? brandRgba(0.22) : brandRgba(0.11),
         strokeWidth: major ? 1 : 0.75, strokeScaleEnabled: false, listening: false,
       }))
     }
@@ -832,8 +994,8 @@
     rulerLayer.add(new Konva.Rect({ x: 0, y: 0, width, height: RULER, fill: bg, stroke: '#e4e9f0', strokeWidth: 1, listening: false }))
     rulerLayer.add(new Konva.Rect({ x: 0, y: 0, width: RULER, height, fill: bg, stroke: '#e4e9f0', strokeWidth: 1, listening: false }))
     rulerLayer.add(new Konva.Rect({ x: 0, y: 0, width: RULER, height: RULER, fill: '#f1f5f9', stroke: '#e4e9f0', strokeWidth: 1, listening: false }))
-    rulerLayer.add(new Konva.Line({ points: [ox, RULER - 2, ox + labelW * scale, RULER - 2], stroke: '#0f766e', strokeWidth: 2, opacity: 0.55, listening: false }))
-    rulerLayer.add(new Konva.Line({ points: [RULER - 2, oy, RULER - 2, oy + labelH * scale], stroke: '#0f766e', strokeWidth: 2, opacity: 0.55, listening: false }))
+    rulerLayer.add(new Konva.Line({ points: [ox, RULER - 2, ox + labelW * scale, RULER - 2], stroke: brandColor(), strokeWidth: 2, opacity: 0.55, listening: false }))
+    rulerLayer.add(new Konva.Line({ points: [RULER - 2, oy, RULER - 2, oy + labelH * scale], stroke: brandColor(), strokeWidth: 2, opacity: 0.55, listening: false }))
     const step = [1, 2, 5, 10, 20, 50, 100, 200].find((candidate) => candidate * scale >= 38) || 200
     const tick = '#94a3b8'
     const label = '#64748b'
@@ -1101,9 +1263,9 @@
     view.add(guideGroup)
     transformer = new Konva.Transformer({
       rotateEnabled: true,
-      borderStroke: '#0f766e',
+      borderStroke: brandColor(),
       borderDash: [5, 4],
-      anchorStroke: '#0f766e',
+      anchorStroke: brandColor(),
       anchorFill: '#ffffff',
       anchorSize: 9,
       anchorCornerRadius: 2,
@@ -1501,6 +1663,21 @@
     })
   }
 
+  function beginRenamePage(index: number) {
+    if (!multiPageEnabled) return
+    renamingPage = index
+    pageNameDraft = pages[index]?.name || ''
+    void tick().then(() => pageRenameInput?.focus())
+  }
+
+  function commitRenamePage() {
+    if (renamingPage < 0) return
+    const index = renamingPage
+    renamingPage = -1
+    const next = pageNameDraft.trim()
+    if (next) onRenamePage?.(index, next)
+  }
+
   function updateDocField(patch: Record<string, unknown>) {
     const next = cloneDoc()
     Object.assign(next, patch)
@@ -1551,6 +1728,7 @@
       const urls = [
         new URL('wasm/sld.wasm', base).href,
         new URL('wasm/wasm_exec.js', base).href,
+        new URL('tabler-icons/catalog.json', base).href,
         manifestUrl,
       ]
       for (const font of manifest.fonts || []) {
@@ -1832,15 +2010,24 @@
     commit(next)
   }
 
-  function previewRecordData(): Record<string, unknown> {
-    const row = previewRows[previewIndex] || {}
-    const pattern = doc.code?.pattern?.trim()
-    return pattern ? { ...row, code: resolveCodePattern(pattern, row, previewIndex, doc.code || {}) } : row
+  function previewDocFor(index: number): EditorDoc {
+    if (index === pageIndex) return doc
+    return pageEntries?.find((entry) => entry.index === index)?.doc || doc
   }
 
-  function previewTargetDpi(): number {
-    const widthMm = Math.max(1, Number(doc.size?.widthMm) || 1)
-    const heightMm = Math.max(1, Number(doc.size?.heightMm) || 1)
+  function previewPageName(index: number): string {
+    return pageEntries?.find((entry) => entry.index === index)?.name || pages[index]?.name || `Page ${index + 1}`
+  }
+
+  function previewRecordData(): Record<string, unknown> {
+    const row = previewRows[previewIndex] || {}
+    const pattern = previewDocFor(previewPageIndex).code?.pattern?.trim()
+    return pattern ? { ...row, code: resolveCodePattern(pattern, row, previewIndex, previewDocFor(previewPageIndex).code || {}) } : row
+  }
+
+  function previewTargetDpi(target: EditorDoc): number {
+    const widthMm = Math.max(1, Number(target.size?.widthMm) || 1)
+    const heightMm = Math.max(1, Number(target.size?.heightMm) || 1)
     const modalWidth = Math.min(940, Math.max(320, window.innerWidth - 32))
     const frameWidth = previewFrameEl ? previewFrameEl.clientWidth - 32 : modalWidth - 66
     const targetWidth = Math.max(80, frameWidth)
@@ -1849,7 +2036,7 @@
     const displayDpi = pxPerMm * 25.4
     const dpr = Math.min(2, Math.max(1, window.devicePixelRatio || 1))
     const wanted = Math.ceil((displayDpi * dpr * 1.1) / 5) * 5
-    const docDpi = Math.max(1, Number(doc.dpi) || 203)
+    const docDpi = Math.max(1, Number(target.dpi) || 203)
     return Math.min(docDpi, Math.max(36, wanted))
   }
 
@@ -1858,7 +2045,8 @@
     previewError = ''
     previewLoading = true
     try {
-      const previewDoc = { ...doc, dpi: previewTargetDpi() }
+      const target = previewDocFor(previewPageIndex)
+      const previewDoc = { ...target, dpi: previewTargetDpi(target) }
       const result = await api.exportMedia(templateId, previewDoc, previewRecordData(), 'png', previewIndex)
       const url = URL.createObjectURL(result.blob)
       await new Promise<void>((resolve, reject) => {
@@ -1889,6 +2077,7 @@
     previewHasData = rows.length > 0
     previewRows = rows.length ? rows.map((row) => ({ ...row })) : [{}]
     previewIndex = Math.min(previewRows.length - 1, Math.max(0, dataRowIndex || 0))
+    previewPageIndex = pageIndex
     previewOpen = true
     await tick()
     if (!previewOpen) return
@@ -1914,6 +2103,12 @@
   function stepPreview(delta: number) {
     if (previewRows.length < 2) return
     gotoPreview((previewIndex + delta + previewRows.length) % previewRows.length)
+  }
+
+  function gotoPreviewPage(index: number) {
+    if (!validationPages.some((entry) => entry.index === index)) return
+    previewPageIndex = index
+    void refreshPreview()
   }
 
   let dataRowsSource: Record<string, unknown>[] | null = null
@@ -2369,6 +2564,31 @@
     commit(next)
   }
 
+  function insertSvgIcon(name: string, src: string) {
+    const next = cloneDoc()
+    const z = Math.max(0, ...next.elements.map((e) => e.z || 0)) + 1
+    const id = `el_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`
+    const size = Math.round(Math.min(18, Math.max(8, Math.min(labelW, labelH) * 0.18)) * 10) / 10
+    const element: TemplateElement = {
+      id,
+      type: 'image',
+      name: `Icon ${name}`,
+      x: round((labelW - size) / 2),
+      y: round((labelH - size) / 2),
+      w: size,
+      h: size,
+      rotation: 0,
+      z,
+      style: { imageFit: 'contain' },
+      src,
+    }
+    next.elements.push(element)
+    selectedId = id
+    selectedIds = [id]
+    selectedGroupId = ''
+    commit(next)
+  }
+
   async function onImageFile(event: Event) {
     const input = event.currentTarget as HTMLInputElement
     const file = input.files?.[0]
@@ -2401,6 +2621,7 @@
   }
 
   function handleKey(event: KeyboardEvent) {
+    if (event.defaultPrevented || blockedByAppModal) return
     if (previewOpen) {
       if (event.key === 'Escape') {
         event.preventDefault()
@@ -2413,6 +2634,45 @@
         stepPreview(1)
       }
       return
+    }
+    if (event.key === 'Escape') {
+      if (dataOpen) {
+        event.preventDefault()
+        dataOpen = false
+        return
+      }
+      if (settingsOpen) {
+        event.preventDefault()
+        settingsOpen = false
+        return
+      }
+      if (helpOpen) {
+        event.preventDefault()
+        helpOpen = false
+        return
+      }
+      if (validationOpen) {
+        event.preventDefault()
+        validationOpen = false
+        return
+      }
+      if (exportOpen) {
+        event.preventDefault()
+        exportOpen = false
+        return
+      }
+      if (richEditorOpen) {
+        event.preventDefault()
+        richEditorOpen = false
+        richEditorId = ''
+        return
+      }
+      if (tableEditorOpen) {
+        event.preventDefault()
+        tableEditorOpen = false
+        tableEditorId = ''
+        return
+      }
     }
     const target = event.target as HTMLElement
     const editing = !!(target?.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(target?.tagName || ''))
@@ -2520,6 +2780,7 @@
       openValidation,
       openDataPanel,
       openPreview,
+      insertSvgIcon,
       resetFonts: resetCustomFontState,
       forgetOfflinePack,
     })
@@ -2585,7 +2846,7 @@
         marqueeNode?.destroy()
         marqueeNode = new Konva.Rect({
           x: point.x * PPM, y: point.y * PPM, width: 0, height: 0,
-          fill: 'rgba(15,118,110,.07)', stroke: '#0f766e', strokeWidth: 1,
+          fill: brandRgba(0.07), stroke: brandColor(), strokeWidth: 1,
           dash: [4, 3], strokeScaleEnabled: false, listening: false,
         })
         view?.add(marqueeNode)
@@ -2731,6 +2992,10 @@
       fit()
       renderScene()
       scheduleThumbnail()
+      if (focusElementId) {
+        if (doc.elements.some((entry) => entry.id === focusElementId)) selectElement(focusElementId)
+        onFocusDone?.()
+      }
     })
     return () => {
       disposed = true
@@ -2765,6 +3030,7 @@
     void dataRowIndex
     void fontVersion
     void fullscreen
+    void theme
     if (stage) renderScene()
   })
 
@@ -2957,7 +3223,38 @@
       </div>
     </aside>
 
-    <div class="canvas-wrap" bind:this={wrap}></div>
+    <div class="canvas-column">
+      <div class="canvas-wrap" bind:this={wrap}></div>
+      {#if pages.length > 1 || multiPageEnabled}
+        <div class="sheet-bar" aria-label="Template pages">
+          <div class="sheet-tabs" role="tablist">
+            {#each pages as page, index (page.id)}
+              {#if renamingPage === index}
+                <input bind:this={pageRenameInput} class="sheet-rename" bind:value={pageNameDraft} onblur={commitRenamePage} onkeydown={(event) => { if (event.key === 'Enter') { event.preventDefault(); event.currentTarget.blur() } else if (event.key === 'Escape') { renamingPage = -1 } }} aria-label="Page name" />
+              {:else}
+                <button type="button" class="sheet-tab" class:active={index === pageIndex} role="tab" aria-selected={index === pageIndex} title={page.name + (page.overridden ? ' · custom size/DPI/layout' : '')} onclick={() => onSelectPage?.(index)} ondblclick={() => beginRenamePage(index)}>
+                  {page.name}{#if page.overridden}<span class="sheet-override" title="Custom page size/DPI/layout">•</span>{/if}
+                </button>
+              {/if}
+            {/each}
+            {#if multiPageEnabled}
+              <button type="button" class="sheet-add" title="Add page" aria-label="Add page" onclick={() => onAddPage?.()}><Icon name="plus" size={13} /></button>
+            {/if}
+          </div>
+          {#if multiPageEnabled}
+            <div class="sheet-actions">
+              <button type="button" class="mini-action" title="Move page left" aria-label="Move page left" disabled={pageIndex <= 0} onclick={() => onMovePage?.(-1)}><Icon name="chevronLeft" size={13} /></button>
+              <button type="button" class="mini-action" title="Move page right" aria-label="Move page right" disabled={pageIndex >= pages.length - 1} onclick={() => onMovePage?.(1)}><Icon name="chevronRight" size={13} /></button>
+              <button type="button" class="mini-action" title="Duplicate page" aria-label="Duplicate page" onclick={() => onDuplicatePage?.()}><Icon name="duplicate" size={13} /></button>
+              <button type="button" class="mini-action" title="Page setup" aria-label="Page setup" onclick={() => onPageSettings?.()}><Icon name="settings" size={13} /></button>
+              <button type="button" class="mini-action" title="Delete page" aria-label="Delete page" disabled={pages.length <= 1} onclick={() => onDeletePage?.()}><Icon name="trash" size={13} /></button>
+            </div>
+          {:else}
+            <span class="sheet-hint">Enable Multi-page in Settings to edit pages</span>
+          {/if}
+        </div>
+      {/if}
+    </div>
 
     <aside class="editor-right panel">
       <div class="right-properties">
@@ -3055,10 +3352,10 @@
               <label class="field"><span>Symbology</span>
                 <select class="select" value={selected.barcode?.symbology || 'code128'} onchange={(e) => updateBarcode({ symbology: e.currentTarget.value })}>
                   <optgroup label="1D">
-                    {#each BARCODE_DEFS.filter((def) => def.group === '1D') as def}<option value={def.id}>{def.label}</option>{/each}
+                    {#each visibleBarcodeDefs.filter((def) => def.group === '1D') as def}<option value={def.id}>{def.label}</option>{/each}
                   </optgroup>
                   <optgroup label="2D">
-                    {#each BARCODE_DEFS.filter((def) => def.group === '2D') as def}<option value={def.id}>{def.label}</option>{/each}
+                    {#each visibleBarcodeDefs.filter((def) => def.group === '2D') as def}<option value={def.id}>{def.label}</option>{/each}
                   </optgroup>
                 </select>
               </label>
@@ -3090,7 +3387,7 @@
                   <label class="field"><span>Text size (mm)</span><input class="input" type="number" min="0" step="0.1" value={selected.barcode?.textSizeMm || 0} oninput={(e) => updateBarcode({ textSizeMm: Number(e.currentTarget.value) })} /></label>
                   <label class="field"><span>Text offset (mm)</span><input class="input" type="number" min="0" step="0.1" value={selected.barcode?.textOffsetMm || 0} oninput={(e) => updateBarcode({ textOffsetMm: Number(e.currentTarget.value) })} /></label>
                 </div>
-                {#if ['ean13','ean8','upca','upce'].includes(selected.barcode?.symbology || '')}
+                {#if ['ean13','ean8','upca','upce','bookland'].includes(selected.barcode?.symbology || '')}
                   <label class="field"><span>Guard bar extension (mm)</span><input class="input" type="number" min="0" step="0.1" value={selected.barcode?.guardBarHeightMm || 0} oninput={(e) => updateBarcode({ guardBarHeightMm: Number(e.currentTarget.value) })} /></label>
                 {/if}
               {/if}
@@ -3424,7 +3721,7 @@
   </div>
 
   <div class="editor-statusbar">
-    <span>{labelW} × {labelH} mm · {doc.dpi || 203} dpi</span>
+    <span>{labelW} × {labelH} mm · {doc.dpi || 203} dpi{#if pages.length > 1} · Page {pageIndex + 1}/{pages.length}{/if}</span>
     {#if recordCount > 0}
       <span class="status-record-nav" title="Data records">
         <button type="button" title="First record" onclick={() => gotoStatusRecord(0)} disabled={recordCount < 2 || recordIndex <= 0}>«</button>
@@ -3441,7 +3738,7 @@
   </div>
 
   {#if dataOpen}
-    <div class="modal-backdrop" onwheel={(e) => e.stopPropagation()}>
+    <div class="modal-backdrop" onwheel={(e) => e.stopPropagation()} onclick={(e) => { if (e.target === e.currentTarget) dataOpen = false }}>
       <div class="modal data-modal" role="dialog" tabindex="-1" aria-modal="true" aria-label="Connector data">
         <header class="modal-head">
           <div>
@@ -3516,7 +3813,7 @@
   {/if}
 
   {#if settingsOpen}
-    <div class="modal-backdrop" onwheel={(e) => e.stopPropagation()}>
+    <div class="modal-backdrop" onwheel={(e) => e.stopPropagation()} onclick={(e) => { if (e.target === e.currentTarget) settingsOpen = false }}>
       <div class="modal settings-modal" role="dialog" tabindex="-1" aria-modal="true" aria-label="Template setup">
         <header class="modal-head">
           <div>
@@ -3619,13 +3916,13 @@
   {/if}
 
   {#if previewOpen}
-    <div class="modal-backdrop" onwheel={(e) => e.stopPropagation()}>
+    <div class="modal-backdrop" onwheel={(e) => e.stopPropagation()} onclick={(e) => { if (e.target === e.currentTarget) closePreview() }}>
       <div class="modal preview-modal" role="dialog" tabindex="-1" aria-modal="true" aria-label="Label preview">
         <header class="modal-head">
           <div>
             <h2>Preview</h2>
             <p class="small muted" style="margin:4px 0 0">
-              {doc.name || 'Label'} · {labelW} × {labelH} mm · {doc.dpi || 203} dpi{#if previewHasData} · Record {previewIndex + 1} / {previewRows.length}{/if}
+              {previewDocFor(previewPageIndex).name || 'Label'} · {previewDocFor(previewPageIndex).size?.widthMm || labelW} × {previewDocFor(previewPageIndex).size?.heightMm || labelH} mm · {previewDocFor(previewPageIndex).dpi || 203} dpi{#if previewHasData} · Record {previewIndex + 1} / {previewRows.length}{/if}{#if validationPages.length > 1} · Page {validationPages.findIndex((entry) => entry.index === previewPageIndex) + 1}/{validationPages.length} · {previewPageName(previewPageIndex)}{/if}
             </p>
           </div>
           <button class="icon-btn" onclick={closePreview}>×</button>
@@ -3652,6 +3949,15 @@
           {/if}
         </div>
         <footer class="modal-foot preview-foot">
+          {#if validationPages.length > 1}
+            <label class="preview-page-select">Page
+              <select class="select" value={previewPageIndex} onchange={(event) => gotoPreviewPage(Number(event.currentTarget.value))} disabled={previewLoading}>
+                {#each validationPages as entry (entry.index)}
+                  <option value={entry.index}>{entry.index + 1}. {entry.name}</option>
+                {/each}
+              </select>
+            </label>
+          {/if}
           {#if previewHasData}
             <div class="preview-nav">
               <button type="button" class="btn" title="First record" onclick={() => gotoPreview(0)} disabled={previewLoading || previewIndex === 0}>«</button>
@@ -3688,19 +3994,20 @@
   {/if}
 
   {#if helpOpen}
-    <div class="modal-backdrop" onwheel={(e) => e.stopPropagation()}>
+    <div class="modal-backdrop" onwheel={(e) => e.stopPropagation()} onclick={(e) => { if (e.target === e.currentTarget) helpOpen = false }}>
       <div class="modal help-modal" role="dialog" tabindex="-1" aria-modal="true" aria-label="Designer help">
         <header class="modal-head">
           <div>
             <h2>Designer help</h2>
-            <p class="small muted" style="margin:4px 0 0">Shortcuts and the workspace layout from SLD Desktop.</p>
+            <p class="small muted" style="margin:4px 0 0">Shortcuts, settings and features of the web editor.</p>
           </div>
           <button class="icon-btn" onclick={() => (helpOpen = false)}>×</button>
         </header>
         <div class="modal-body help-body">
           <section class="help-section">
             <div class="section-title">Workspace</div>
-            <p><strong>Objects</strong> on the left adds text, barcodes, tables and shapes. <strong>Canvas</strong> is in the centre. <strong>Properties / Label</strong> and <strong>Layers</strong> are on the right. Use the panel buttons beside Validate to show or hide the left and right panels. The status bar shows size, DPI, selection, zoom and optional agent state.</p>
+            <p><strong>Objects</strong> on the left adds text, rich text, barcodes, SVG icons, images, tables and shapes. <strong>Canvas</strong> is in the centre. <strong>Properties / Label</strong> and <strong>Layers</strong> are on the right. Use the panel buttons beside Validate to show or hide the left and right panels. The status bar shows size, DPI, selection, page position, zoom and optional agent state.</p>
+            <p><strong>Settings</strong> (sliders icon in the toolbar) controls the color scheme, which barcode symbologies appear in the inspector, and advanced multi-page authoring. <strong>Setup</strong> opens template-level label size, numbering, code rules and fonts. Click outside any dialog or press <kbd>Esc</kbd> to close it; click inside to keep it open.</p>
           </section>
           <section class="help-section">
             <div class="section-title">Canvas & selection</div>
@@ -3711,7 +4018,7 @@
               <li><kbd>Arrow</kbd> nudges 1 mm, <kbd>Shift</kbd> + arrow 5 mm, <kbd>Alt</kbd> + arrow 0.1 mm.</li>
               <li><kbd>Space</kbd> + drag or middle mouse pans. <kbd>Ctrl</kbd> + wheel zooms. <kbd>Ctrl</kbd><kbd>0</kbd> fits.</li>
               <li><kbd>F11</kbd> toggles maximize. <kbd>F1</kbd> opens help.</li>
-              <li><kbd>Delete</kbd> removes the selection. <kbd>Esc</kbd> clears selection.</li>
+              <li><kbd>Delete</kbd> removes the selection. <kbd>Esc</kbd> closes an open dialog first; with no dialog open, <kbd>Esc</kbd> clears the selection.</li>
             </ul>
           </section>
           <section class="help-section">
@@ -3723,7 +4030,8 @@
             <ul>
               <li>Double-click a text or barcode layer to focus its inspector field. Double-click rich text or a table to open its editor.</li>
               <li>Rich text keeps formatting per run: bold, italic, underline, colour, size, sub/sup, highlight and alignment.</li>
-              <li>Barcode text size/offset and show-human-readable are in the barcode inspector.</li>
+              <li>Barcode text size/offset and show-human-readable are in the barcode inspector. Choose which barcode formats appear in the Symbology menu under <strong>Settings → Barcode symbologies</strong>; hidden formats stay intact in existing templates.</li>
+              <li>Use the toolbar <strong>SVG Icons</strong> button to insert a Tabler icon (outline or filled) as an SVG image element.</li>
               <li>Select several objects, then use Group in the Layers header or contextual toolbar. Double-click a group name or use the edit icon to rename it. The eye and lock icons control visibility and editing.</li>
               <li>Rename an individual object with the Name field in Properties. Layers can be hidden or locked from the Layers list.</li>
             </ul>
@@ -3763,20 +4071,55 @@
             <p class="small muted">If a data field is missing from the current row, its token stays as <span class="mono">{'{'}{'{'}field{'}'}{'}'}</span> and can fail barcode validation. Check Data → Preview record and the column list first.</p>
           </section>
           <section class="help-section">
+            <div class="section-title">Appearance, Settings &amp; dialogs</div>
+            <ul>
+              <li><strong>Settings → Appearance → Color scheme</strong>: choose <strong>Teal</strong>, <strong>Ocean</strong> or <strong>Graphite</strong>. The choice is saved in this browser (<span class="mono">sld.themeProfile</span>) and updates CSS, theme-color, grid/ruler/selection and other Konva UI accents.</li>
+              <li><strong>Settings → Barcode symbologies</strong>: common 1D/2D formats are enabled by default; tick extra formats to show them in the barcode Symbology menu, or use <strong>Common only</strong> to hide less common formats again. The setting is saved as <span class="mono">sld.enabledBarcodes</span>. At least one format must stay enabled. A template that already uses a hidden format still displays and selects its current symbology.</li>
+              <li><strong>Settings → Advanced → Multi-page templates</strong>: off by default; turn it on to author several pages in one template.</li>
+              <li>All dialogs close when you click outside the dialog (backdrop) or press <kbd>Esc</kbd>, including when focus is inside an input field. Clicking inside the dialog does not close it; the Help dialog itself follows this rule.</li>
+            </ul>
+          </section>
+          <section class="help-section">
+            <div class="section-title">Barcode standards (SATO CL4NX/CL6NX 1D/2D reference)</div>
+            <ul>
+              <li><strong>1D:</strong> Code 128, Code 39, Code 93, EAN-13/JAN-13, EAN-8/JAN-8, UPC-A, UPC-E, GS1-128, Codabar (NW-7), ITF, ITF-14, Industrial 2 of 5, Matrix 2 of 5, MSI (Mod 10), POSTNET, UPC/EAN Add-on (2 or 5 digits), Bookland/ISBN (ISBN-10/13, prefix 978/979), USPS Intelligent Mail (IMb), GS1 DataBar Omnidirectional, Truncated, Stacked, Stacked Omnidirectional, Limited, Expanded and Expanded Stacked.</li>
+              <li><strong>2D:</strong> QR Code, Micro QR, rMQR, Data Matrix (ECC200), GS1 Data Matrix, PDF417, MicroPDF417, MaxiCode, Aztec Code and GS1 QR Code.</li>
+              <li><strong>Data rules:</strong> GS1 symbol types expect a GS1 element string using <span class="mono">(AI)value</span> groups, e.g. <span class="mono">(01)09521234543213(17)120508(10)ABCD1234</span>. GS1 DataBar (14-digit GTIN) accepts 13 digits, 14 digits with check digit, or the same with <span class="mono">(01)</span> prefix. POSTNET accepts 5, 6, 9 or 11 digits. USPS IMb accepts a 20-digit tracking code plus optional 5, 9 or 11-digit routing code (spaces/hyphens allowed). UPC/EAN add-ons accept exactly 2 or 5 digits and are scanned only next to a main UPC/EAN symbol. Bookland accepts ISBN-10 (including X check digit) or 12/13-digit EAN starting with 978/979.</li>
+              <li><strong>Validation:</strong> the inspector shows invalid data immediately; <strong>Use sample</strong> fills a valid example for the selected format. Validation modal checks barcodes through the same Go renderer used for Preview/Export/Print. <strong>Show human-readable text</strong> and text size/offset work for linear formats; QR/GS1 QR expose Error correction L/M/Q/H. Micro QR defaults to M and rMQR selects its smallest version automatically. Hidden optional formats are still kept intact in templates.</li>
+              <li><strong>Canvas and output:</strong> canvas preview uses BWIPP (bwip-js) in the browser; Preview, PDF/PNG/JPEG/SVG export, browser print and agent print use the shared Go renderer. Composite Symbols (CC-A/CC-B/CC-C) are a separate SATO group and are not included here.</li>
+            </ul>
+          </section>
+          <section class="help-section">
+            <div class="section-title">SVG Icons</div>
+            <p>Click <strong>SVG Icons</strong> on the toolbar to search bundled <strong>Tabler Icons 3.60.0</strong> (outline and filled; thousands of icons, search by name/tag/category; offline catalog under <span class="mono">/tabler-icons/catalog.json</span>). Clicking an icon inserts it as an SVG image element on the active page at the centre of the label; move/resize it like any image. The template keeps the original SVG; older agents receive a PNG rasterized copy for compatibility.</p>
+          </section>
+          <section class="help-section">
+            <div class="section-title">Multi-page templates</div>
+            <p>Enable <strong>Settings → Advanced → Multi-page templates</strong> (off by default; saved as <span class="mono">sld.multiPage</span>). Turning it off keeps existing pages and hides page add/delete controls until re-enabled.</p>
+            <ul>
+              <li><strong>Sheet tabs</strong> appear below the canvas when multi-page is on (or when a template already has more than one page): click to switch page, double-click to rename, <strong>+</strong> adds a blank page after the active page, and the action buttons duplicate, open <strong>Page setup</strong>, move the active page left/right, or delete it (at least one page is always kept).</li>
+              <li><strong>Page setup</strong> can rename the page and optionally override template size, DPI and orientation/layout for that page only. Overridden pages show a • on their tab. All pages share the same data records and template-level serial/code rules. Changing template size/DPI in Setup edits the template default when the active page has no override; on an overridden page it edits that page's override. Unchecking override returns the page to template defaults.</li>
+              <li><strong>Preview</strong> has a Page selector for multi-page templates and uses each page's own size/DPI/settings. <strong>Validation</strong> checks every page, tags issues/missing fields with the page name, and clicking a warning jumps to the page and selects the element. Data-panel missing-field warnings refer to the active page.</li>
+              <li><strong>Export</strong> and <strong>Print</strong> expose <strong>Pages</strong> (All pages / Current page) and <strong>Page order</strong> (Record → Pages or Pages → Record). PDF combines all selected pages/records into one document, including mixed page sizes. PNG/JPEG/SVG multi-page or multi-record output is packaged as ZIP. The current template schema is <span class="mono">schemaVersion 3</span> with <span class="mono">pages[]</span>; older v2 single-page templates migrate automatically on load/import and all saves/exports write v3. Single-page templates remain one-entry v3 documents.</li>
+              <li><strong>Warnings &amp; limits:</strong> Export/Print warn about page overrides, differing page settings and printer-profile mismatches (size/DPI). Browser print is blocked when selected pages differ in size/layout — use Export PDF or agent print for mixed sizes. Browser print all pages still prints each record/page in the chosen order. Agent print loops over selected pages and records using the same data record.</li>
+            </ul>
+          </section>
+          <section class="help-section">
             <div class="section-title">Label, data & output</div>
             <ul>
               <li>Set label size, orientation and DPI in the Label panel. DPI accepts 203, 300, 600 or a custom value for other printers.</li>
               <li>Open in the toolbar is the template manager: create a blank label, import .sld, open, duplicate, export or delete saved templates.</li>
               <li>Fonts can be uploaded as TTF/OTF (stored in this browser) or loaded from this computer with Load system fonts (Chromium). Uploaded fonts are used on canvas, Preview, PDF/SVG and browser print, and are synced to the local agent before agent print jobs.</li>
-              <li>The web app designs one label per page. Sheet imposition, gaps, margins and printer calibration belong to the agent/printer profile, so templates stay portable to other printing software.</li>
+              <li>The web app designs label pages (one page by default; enable <strong>Multi-page templates</strong> in Settings for more). Sheet imposition, gaps, margins and printer calibration belong to the agent/printer profile, so templates stay portable to other printing software.</li>
               <li>Agent &amp; printer → Printer settings stores label-printer profiles: paper size, resolution, ZPL/TSPL/raster mode, TCP/spooler/USB connection, darkness, speed, offsets and media sensor. Browser print has a separate page setup for paper size, orientation, DPI and margins; it does not use printer darkness, speed, offset or gap.</li>
               <li>The agent is optional and on demand: start it while printing, then close it. There is no service or auto-start. The Agent dialog links to the package for your OS on GitHub Releases; on Windows, use a Windows printer queue for USB/shared printers or TCP 9100 for network printers.</li>
               <li>Static data is the primary web workflow: import JSON, CSV, TSV or Excel; it is stored locally in the browser. Dynamic SQLite/SQL Server is optional and requires the local agent plus pairing.</li>
               <li>Use <span class="mono">{'{'}{'{'}field{'}'}{'}'}</span> in text, barcode or table cells; bind fields from the Data panel.</li>
               <li>Use <span class="mono">{'{'}{'{'}serial{'}'}{'}'}</span>, <span class="mono">{'{'}{'{'}code{'}'}{'}'}</span> and <span class="mono">{'{'}{'{'}date{'}'}{'}'}</span>; see <strong>Serial numbering &amp; Code generator</strong> above for setup and examples.</li>
               <li>PDF and SVG keep text, shapes, barcodes and tables as vector output. Embedded images remain raster at their source resolution.</li>
-              <li>Preview in the toolbar renders the current record with its data. Use the arrows (or ←/→) to step records; print/export follow the selected record.</li>
-              <li>Browser print opens the normal browser print dialog. Printing to a dedicated label printer through the agent is optional.</li>
+              <li>Preview in the toolbar renders the current record with its data. Use the arrows (or ←/→) to step records; multi-page templates show a Page selector. Export/Print walk through records/pages in the chosen order and scope.</li>
+              <li>Export supports Records (Current/All) and Format (PDF/PNG/SVG/JPEG), plus Pages and Page order for multi-page templates. Print supports the same page scope/order and shows warnings for overrides, differing page settings and printer-profile mismatches; browser print is blocked for mixed page sizes (use PDF export or agent print).</li>
+              <li>Browser print opens the normal browser print dialog; printing to a dedicated label printer through the agent is optional. Agent print supports native/raster commands and falls back to raster for symbologies not native to the printer language.</li>
             </ul>
           </section>
           <section class="help-section">
@@ -3806,7 +4149,7 @@
   {/if}
 
   {#if validationOpen}
-    <div class="modal-backdrop" onwheel={(e) => e.stopPropagation()}>
+    <div class="modal-backdrop" onwheel={(e) => e.stopPropagation()} onclick={(e) => { if (e.target === e.currentTarget) validationOpen = false }}>
       <div class="modal validation-modal" role="dialog" tabindex="-1" aria-modal="true" aria-label="Validation">
         <header class="modal-head">
           <div>
@@ -3820,12 +4163,12 @@
           <button class="icon-btn" onclick={() => (validationOpen = false)}><Icon name="x" size={15} /></button>
         </header>
         <div class="modal-body validation-body">
-          {#if missingDataFields.length}
+          {#if allMissingDataFields.length}
             <div class="data-warning-list">
               <div class="section-title">Fields missing from the current record</div>
-              {#each missingDataFields as warning (warning.elementId + warning.field)}
-                <button type="button" class="data-warning-row" onclick={() => { validationOpen = false; selectElement(warning.elementId) }}>
-                  <span><strong>{warning.elementName}</strong> · Field “{warning.field}” not found in current record</span>
+              {#each allMissingDataFields as warning (warning.pageIndex + warning.elementId + warning.field)}
+                <button type="button" class="data-warning-row" onclick={() => gotoMissing(warning)}>
+                  <span><strong>{warning.pageName ? `${warning.pageName} · ` : ''}{warning.elementName}</strong> · Field “{warning.field}” not found in current record</span>
                   <span class="small muted">{warning.knownColumn ? 'Bind to an available column' : 'Check the data source or bind another field'}</span>
                 </button>
               {/each}
@@ -3837,11 +4180,11 @@
             <div class="empty">No validation issues for this record.</div>
           {:else}
             <div class="validation-list">
-              {#each validationIssues as issue, index (issue.elementId + issue.code + index)}
+              {#each validationIssues as issue, index (issue.pageIndex + issue.elementId + issue.code + index)}
                 <button type="button" class="validation-row" class:error={issue.severity === 'error'} onclick={() => gotoIssue(issue)}>
                   <span class="validation-severity">{issue.severity}</span>
                   <span class="validation-text">
-                    <strong>{issue.elementName || issue.code}</strong>
+                    <strong>{issue.pageName ? `${issue.pageName} · ` : ''}{issue.elementName || issue.code}</strong>
                     <span>{issue.message}</span>
                   </span>
                   <Icon name="chevronRight" size={14} />
@@ -3859,7 +4202,7 @@
   {/if}
 
   {#if exportOpen}
-    <div class="modal-backdrop" onwheel={(e) => e.stopPropagation()}>
+    <div class="modal-backdrop" onwheel={(e) => e.stopPropagation()} onclick={(e) => { if (e.target === e.currentTarget) exportOpen = false }}>
       <div class="modal export-modal" role="dialog" tabindex="-1" aria-modal="true" aria-label="Export design report">
         <header class="modal-head">
           <div>
@@ -3926,7 +4269,7 @@
   .toolbar-context .btn { padding: 4px 7px; font-size: 11px; height: 26px; min-height: 26px; }
   .toolbar-context .icon-btn { height: 26px; min-height: 26px; min-width: 26px; }
   .btn.toggle { color: #667085; }
-  .btn.toggle.active, .btn.active { color: var(--brand); border-color: color-mix(in srgb, var(--brand) 40%, #fff); background: #f0fdfa; }
+  .btn.toggle.active, .btn.active { color: var(--brand); border-color: color-mix(in srgb, var(--brand) 40%, #fff); background: color-mix(in srgb, var(--brand) 8%, #fff); }
   .zoom-label { min-width: 36px; text-align: center; }
   .editor-main {
     display: grid; grid-template-columns: 232px minmax(0, 1fr) 320px;
@@ -3947,7 +4290,7 @@
     border: 1px solid var(--line); border-radius: 6px; background: #fff; color: #475467;
     font-size: 11.5px; text-align: left; cursor: pointer;
   }
-  .palette-btn:hover { border-color: color-mix(in srgb, var(--brand) 28%, var(--line)); background: #f0fdfa; color: var(--brand); }
+  .palette-btn:hover { border-color: color-mix(in srgb, var(--brand) 28%, var(--line)); background: color-mix(in srgb, var(--brand) 8%, #fff); color: var(--brand); }
   .palette-btn :global(svg) { flex: 0 0 auto; }
   .left-context { flex: 1; min-height: 100px; overflow: auto; padding: 8px 10px 12px; display: flex; flex-direction: column; gap: 7px; }
   .context-object { display: flex; align-items: center; gap: 5px; min-width: 0; }
@@ -3964,7 +4307,7 @@
     font-size: 10px; color: var(--muted); white-space: nowrap; overflow: hidden;
   }
   .editor-statusbar .status-app { color: var(--muted); overflow: hidden; text-overflow: ellipsis; max-width: 260px; }
-  .editor-statusbar .status-agent { color: #0f766e; }
+  .editor-statusbar .status-agent { color: var(--brand); }
   .status-record-nav { display: inline-flex; align-items: center; gap: 2px; }
   .status-record-nav button { width: 18px; height: 18px; padding: 0; border: 0; border-radius: 4px; background: transparent; color: #64748b; font-size: 11px; line-height: 1; }
   .status-record-nav button:hover:not(:disabled) { background: #f1f5f9; color: var(--brand); }
@@ -3995,7 +4338,7 @@
   .group-rename .btn { padding: 4px 7px; font-size: 10px; }
   .doc-summary { display: flex; justify-content: space-between; gap: 6px; margin-top: 7px; font-size: 10px; color: var(--muted); }
   .doc-summary strong { color: #475467; }
-  .group-hint { display: flex; align-items: center; gap: 4px; margin-top: 7px; padding: 5px 6px; border-radius: 6px; background: color-mix(in srgb, var(--brand) 7%, #fff); color: #0f766e; font-size: 10.5px; }
+  .group-hint { display: flex; align-items: center; gap: 4px; margin-top: 7px; padding: 5px 6px; border-radius: 6px; background: color-mix(in srgb, var(--brand) 7%, #fff); color: var(--brand); font-size: 10.5px; }
   .layer-row:hover { background: var(--soft); }
   .layer-row.active { background: color-mix(in srgb, var(--brand) 11%, #fff); }
   .layer-main {
@@ -4018,10 +4361,38 @@
   .doc-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-bottom: 6px; }
   .doc-grid .input, .doc-grid .select { padding: 5px 7px; font-size: 11.5px; height: 30px; }
   .right-doc-settings .select { height: 30px; padding: 5px 7px; font-size: 11.5px; }
+  .canvas-column { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+  .canvas-column > .canvas-wrap { flex: 1 1 auto; }
   .canvas-wrap {
     position: relative; overflow: hidden; border: 1px solid var(--line); border-radius: 0;
     background: #eef2f6; min-height: 0; touch-action: none; user-select: none;
   }
+  .sheet-bar {
+    display: flex; align-items: center; gap: 6px; flex: 0 0 auto; min-height: 32px;
+    padding: 4px 6px; border: 1px solid var(--line); border-top: 0; background: #f8fafc;
+  }
+  .sheet-tabs { display: flex; align-items: center; gap: 2px; min-width: 0; overflow-x: auto; scrollbar-width: thin; }
+  .sheet-tab {
+    display: inline-flex; align-items: center; gap: 3px; max-width: 190px; height: 24px; padding: 0 9px;
+    border: 1px solid transparent; border-bottom: 2px solid transparent; border-radius: 4px 4px 0 0;
+    background: transparent; color: var(--muted); font: inherit; font-size: 11px; white-space: nowrap;
+    overflow: hidden; text-overflow: ellipsis; cursor: pointer;
+  }
+  .sheet-tab:hover { background: #eef2f7; color: var(--ink); }
+  .sheet-tab.active {
+    color: var(--brand); background: #fff; border-color: var(--line); border-bottom-color: var(--brand);
+    font-weight: 700;
+  }
+  .sheet-override { color: var(--brand); font-size: 12px; line-height: 1; }
+  .sheet-add {
+    display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px;
+    flex: 0 0 auto; border: 1px solid transparent; border-radius: 4px; background: transparent; color: var(--muted);
+  }
+  .sheet-add:hover { background: #eef2f7; border-color: var(--line); color: var(--brand); }
+  .sheet-actions { display: flex; align-items: center; gap: 2px; margin-left: auto; flex: 0 0 auto; }
+  .sheet-actions .mini-action:disabled { opacity: .35; cursor: default; }
+  .sheet-hint { margin-left: auto; color: var(--muted); font-size: 10px; white-space: nowrap; }
+  .sheet-rename { width: 120px; height: 24px; padding: 0 6px; border: 1px solid var(--brand); border-radius: 4px; font: inherit; font-size: 11px; color: var(--ink); background: #fff; outline: none; }
   .canvas-wrap :global(canvas) { position: absolute; inset: 0; display: block; }
   .canvas-wrap :global(.konvajs-content) { position: absolute !important; inset: 0 !important; width: 100% !important; height: 100% !important; }
   .inspector-head {
@@ -4047,7 +4418,7 @@
   .table-cell-grid { display: grid; gap: 4px; }
   .table-cell-grid .input { padding: 4px 6px; font-size: 11px; }
   .table-cell-editor { display: flex; flex-direction: column; gap: 2px; min-width: 0; border: 1px solid transparent; border-radius: 5px; padding: 2px; }
-  .table-cell-editor.active { border-color: color-mix(in srgb, var(--brand) 50%, #fff); background: #f0fdfa; }
+  .table-cell-editor.active { border-color: color-mix(in srgb, var(--brand) 50%, #fff); background: color-mix(in srgb, var(--brand) 8%, #fff); }
   .cell-format { border: 1px solid var(--line); border-radius: 7px; padding: 7px; background: #fbfcfe; display: flex; flex-direction: column; gap: 6px; }
   .table-cell-tools { display: grid; grid-template-columns: minmax(0,1fr) 44px; gap: 2px; }
   .table-cell-tools .select { padding: 2px 4px; font-size: 10px; height: 22px; }
@@ -4087,6 +4458,9 @@
   .data-warning-row { display: flex; flex-direction: column; align-items: flex-start; gap: 1px; width: 100%; border: 0; border-radius: 6px; background: transparent; padding: 5px 6px; text-align: left; color: #9f1239; font: inherit; font-size: 11px; cursor: pointer; }
   .data-warning-row:hover { background: #ffe4e6; }
   .data-warning-row span:last-child { color: #be123c; }
+  .preview-page-select { display: inline-flex; align-items: center; gap: 6px; font-size: 11px; color: var(--muted); margin-right: auto; }
+  .preview-page-select .select { height: 28px; padding: 0 24px 0 8px; font-size: 11px; }
+  .preview-foot { flex-wrap: wrap; }
   .validation-btn .badge { margin-left: 2px; }
   .validation-btn .badge.error { background: #fff1f2; color: #be123c; border-color: #fda4af; }
   .validation-btn.has-errors { border-color: #fda4af; color: #be123c; background: #fff7f6; }

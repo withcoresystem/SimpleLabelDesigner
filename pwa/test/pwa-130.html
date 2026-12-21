@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>SLD PWA 1.3.0 theme + SVG icons test</title>
+  <style>
+    body { font: 14px/1.5 monospace; padding: 20px; background: #f8fafc; color: #0f172a; }
+    pre { background: #fff; border: 1px solid #dbe3ec; border-radius: 8px; padding: 14px; white-space: pre-wrap; }
+    iframe { width: 1400px; height: 900px; border: 1px solid #94a3b8; border-radius: 8px; }
+    .ok { color: #047857; } .err { color: #b42318; }
+  </style>
+</head>
+<body>
+  <h1>SLD PWA 1.3.0 theme + SVG icons test</h1>
+  <pre id="out">running…</pre>
+  <iframe id="app" src="/" title="SLD Editor"></iframe>
+  <script>
+    const out = document.getElementById("out");
+    const frame = document.getElementById("app");
+    function log(line, cls = "") { const span = document.createElement("span"); span.className = cls; span.textContent = line + "\n"; out.append(span); }
+    const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+    async function waitFor(fn, timeout = 30000) {
+      const started = Date.now();
+      while (Date.now() - started < timeout) { try { const value = fn(); if (value) return value; } catch {} await sleep(100); }
+      throw new Error("timeout waiting for condition");
+    }
+    const action = (doc, text) => [...doc.querySelectorAll(".app-actions button")].find((item) => item.textContent.trim() === text);
+    const modal = (doc, title) => [...doc.querySelectorAll(".modal")].find((item) => item.querySelector("h2")?.textContent.trim() === title);
+    frame.addEventListener("load", async () => {
+      const doc = frame.contentDocument;
+      const win = frame.contentWindow;
+      try {
+        await waitFor(() => doc.querySelector(".app-toolbar") && doc.querySelector("canvas"), 15000);
+        await waitFor(() => (doc.querySelector(".editor-statusbar .status-app")?.textContent || "").includes("Storage ready"), 15000);
+        log("EDITOR READY", "ok");
+
+        // Default template warranty font size check
+        const layerByName = (name) => [...doc.querySelectorAll(".layer-row .layer-main")].find((item) => item.textContent.includes(name));
+        layerByName("Warranty date").click();
+        await waitFor(() => doc.querySelector(".inspector-section"), 5000);
+        const fontSizeInput = () => [...doc.querySelectorAll(".inspector-section .field")].find((item) => item.querySelector("span")?.textContent.trim() === "Size (pt)")?.querySelector("input");
+        let fsz = Number(fontSizeInput()?.value);
+        if (fsz !== 9) throw new Error(`Warranty date font size expected 9, got ${fsz}`);
+        layerByName("Next service date").click();
+        await sleep(200);
+        let nsz = Number(fontSizeInput()?.value);
+        if (nsz !== 9) throw new Error(`Next service date font size expected 9, got ${nsz}`);
+        log("WARRANTY FONT SIZE 9 OK", "ok");
+
+        // Theme picker
+        doc.querySelector('.app-utility button[title="About"]').click();
+        const about = await waitFor(() => modal(doc, "Simple Label Designer — Web Edition"), 5000);
+        if (!about.textContent.includes("Version 1.3.0")) throw new Error("about/version section missing");
+        [...about.querySelectorAll(".modal-foot .btn")].find((item) => item.textContent.trim() === "Settings…").click();
+        const settings = await waitFor(() => modal(doc, "Settings"), 5000);
+        if (!settings.textContent.includes("Color scheme")) throw new Error("settings/theme section missing");
+        const multipageToggle = [...settings.querySelectorAll(".settings-toggle input")][0];
+        if (!multipageToggle || multipageToggle.checked) throw new Error("multi-page feature must be off by default");
+        const themeButton = (label) => [...settings.querySelectorAll(".theme-choice")].find((item) => item.textContent.trim() === label);
+        if (!themeButton("Teal") || !themeButton("Ocean") || !themeButton("Graphite")) throw new Error("theme choices missing");
+        const expectTheme = (id, accent) => {
+          if (doc.documentElement.dataset.theme !== id) throw new Error(`theme dataset expected ${id}, got ${doc.documentElement.dataset.theme}`);
+          if (win.getComputedStyle(doc.documentElement).getPropertyValue("--brand").trim().toLowerCase() !== accent) throw new Error(`theme accent expected ${accent}`);
+          if (doc.querySelector('meta[name="theme-color"]')?.content !== accent) throw new Error("theme-color meta not updated");
+          if (win.localStorage.getItem("sld.themeProfile") !== id) throw new Error("theme not saved to localStorage");
+        };
+        themeButton("Ocean").click(); await sleep(200); expectTheme("ocean", "#2563eb");
+        themeButton("Graphite").click(); await sleep(200); expectTheme("graphite", "#334155");
+        themeButton("Teal").click(); await sleep(200); expectTheme("teal", "#0f766e");
+        themeButton("Ocean").click(); await sleep(200); expectTheme("ocean", "#2563eb");
+        log("THEME SWITCHING OK Teal/Ocean/Graphite (Settings) + multi-page off by default", "ok");
+        [...settings.querySelectorAll(".modal-foot .btn")].find((item) => item.textContent.trim() === "Close").click();
+        await waitFor(() => !modal(doc, "Settings"), 5000);
+
+        // SVG Icons dialog
+        action(doc, "SVG Icons").click();
+        const iconsModal = await waitFor(() => modal(doc, "SVG Icons"), 5000);
+        await waitFor(() => iconsModal.querySelectorAll(".icon-card").length > 0, 15000);
+        const summary = iconsModal.querySelector(".icons-summary").textContent;
+        if (!summary.includes("5636 icons")) throw new Error(`catalog summary unexpected: ${summary}`);
+        const search = iconsModal.querySelector('input[type="search"]');
+        search.value = "heart"; search.dispatchEvent(new Event("input", { bubbles: true }));
+        await sleep(300);
+        const heartCards = [...iconsModal.querySelectorAll(".icon-card")].filter((item) => item.title.startsWith("heart"));
+        if (!heartCards.length) throw new Error("heart search returned no icons");
+        [...iconsModal.querySelectorAll(".icons-variant button")].find((item) => item.textContent.trim() === "Filled").click();
+        await sleep(300);
+        if (!iconsModal.querySelector(".icons-summary").textContent.includes("filled")) throw new Error("filled variant not active");
+        const filledCards = [...iconsModal.querySelectorAll(".icon-card")].filter((item) => item.title.startsWith("heart"));
+        if (!filledCards.length) throw new Error("filled heart missing");
+        filledCards[0].click();
+        await waitFor(() => !modal(doc, "SVG Icons"), 5000);
+        await sleep(500);
+        if (!layerByName("Icon heart")) throw new Error("inserted icon layer missing");
+        log("SVG ICONS DIALOG + INSERT OK", "ok");
+
+        // Preview/export through Go WASM must render inserted SVG icon
+        action(doc, "Preview").click();
+        const preview = await waitFor(() => modal(doc, "Preview"), 10000);
+        await waitFor(() => preview.querySelector("img")?.naturalWidth > 0 && !preview.querySelector(".preview-updating"), 30000);
+        if (preview.querySelector(".error-box")) throw new Error(`preview failed: ${preview.querySelector(".error-box").textContent}`);
+        log(`SVG ICON PREVIEW OK ${preview.querySelector("img").naturalWidth}x${preview.querySelector("img").naturalHeight}`, "ok");
+        [...preview.querySelectorAll(".modal-foot .btn")].find((item) => item.textContent.trim() === "Close").click();
+        await waitFor(() => !modal(doc, "Preview"), 5000);
+
+        document.body.dataset.state = "done";
+        document.title = "DONE";
+      } catch (error) {
+        log(`ERROR ${error.message}`, "err");
+        document.body.dataset.state = "error";
+        document.title = "ERROR";
+      }
+    });
+  </script>
+</body>
+</html>

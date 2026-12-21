@@ -1,4 +1,4 @@
-import type { TemplateDoc, ValidationIssue } from './types'
+import type { EditorDoc, TemplateDoc, ValidationIssue } from './types'
 import { listCustomFonts } from './fonts'
 
 type SldWasm = {
@@ -99,7 +99,7 @@ async function loadFontManifest(): Promise<FontManifest> {
   return fontManifest
 }
 
-async function ensureFonts(doc: TemplateDoc): Promise<void> {
+async function ensureFonts(doc: TemplateDoc | EditorDoc): Promise<void> {
   const wasm = await ensureCore()
   const manifest = await loadFontManifest()
   const wantCJK = hasCJK(doc)
@@ -151,7 +151,7 @@ export async function applyDataFormats(
 }
 
 export async function validateDoc(
-  doc: TemplateDoc,
+  doc: TemplateDoc | EditorDoc,
   data: Record<string, unknown> | null,
   index = 0,
 ): Promise<ValidationIssue[]> {
@@ -184,7 +184,7 @@ function base64ToBlob(base64: string, mime: string): Blob {
 }
 
 export async function exportAllDocs(
-  doc: TemplateDoc,
+  doc: TemplateDoc | EditorDoc,
   rows: Record<string, unknown>[],
   format: string,
   startIndex = 0,
@@ -204,7 +204,7 @@ export async function exportAllDocs(
 }
 
 export async function exportDoc(
-  doc: TemplateDoc,
+  doc: TemplateDoc | EditorDoc,
   data: Record<string, unknown> | null,
   format: string,
   index = 0,
@@ -222,5 +222,48 @@ export async function exportDoc(
   return {
     blob: base64ToBlob(result.base64, result.mime || 'application/octet-stream'),
     filename: `${safeName(doc.name)}.${result.ext || format}`,
+  }
+}
+
+
+export interface ExportTemplatePagesOptions {
+  pageIndices: number[]
+  order: 'record' | 'page'
+  startIndex: number
+  baseName?: string
+  filenameSuffix?: string
+}
+
+export async function exportTemplatePages(
+  doc: TemplateDoc,
+  rows: Record<string, unknown>[],
+  format: string,
+  options: ExportTemplatePagesOptions,
+): Promise<{ blob: Blob; filename: string; ext: string; count: number }> {
+  const wasm = await ensureCore()
+  await ensureFonts(doc)
+  const wasmMulti = globalThis as unknown as {
+    sldWasm: SldWasm & { exportMulti: (template: string, rows: string, format: string, options: string) => string }
+  }
+  const result = JSON.parse(wasmMulti.sldWasm.exportMulti(
+    JSON.stringify(doc),
+    JSON.stringify(rows),
+    format,
+    JSON.stringify({
+      pageIndices: options.pageIndices,
+      order: options.order,
+      startIndex: options.startIndex,
+      baseName: options.baseName || doc.name || 'label',
+    }),
+  )) as { ok: boolean; error?: string; base64?: string; ext?: string; mime?: string; count?: number }
+  if (!result.ok || !result.base64) throw new Error(result.error || 'multi-page export failed')
+  const ext = result.ext || format
+  const blob = base64ToBlob(result.base64, result.mime || 'application/octet-stream')
+  const suffix = options.filenameSuffix || ''
+  return {
+    blob,
+    filename: `${safeName(options.baseName || doc.name)}${suffix}.${ext}`,
+    ext,
+    count: Number(result.count) || rows.length,
   }
 }

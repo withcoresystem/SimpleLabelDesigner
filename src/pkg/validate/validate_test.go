@@ -43,3 +43,36 @@ func TestTemplateResolvesFieldsBeforeChecking(t *testing.T) {
 		t.Fatalf("unexpected issues: %#v", issues)
 	}
 }
+
+func TestTemplateAcceptsNewSATOBarcodes(t *testing.T) {
+	tpl := &label.Template{
+		Size: label.Size{WidthMM: 80, HeightMM: 40}, DPI: 203,
+		Elements: []label.Element{
+			{ID: "m", Type: label.ElementBarcode, X: 1, Y: 1, W: 50, H: 12,
+				Barcode: &label.Barcode{Symbology: "matrix2of5", Data: "123456"}, Style: label.Style{Color: "#000000"}},
+			{ID: "u", Type: label.ElementBarcode, X: 1, Y: 14, W: 50, H: 12,
+				Barcode: &label.Barcode{Symbology: "upcaddon", Data: "12345"}, Style: label.Style{Color: "#000000"}},
+			{ID: "q", Type: label.ElementBarcode, X: 1, Y: 26, W: 20, H: 12,
+				Barcode: &label.Barcode{Symbology: "rmqr", Data: "SLD-000123"}, Style: label.Style{Color: "#000000"}},
+		},
+	}
+	if issues := Template(tpl, map[string]any{}, 0); len(issues) != 0 {
+		t.Fatalf("unexpected issues for new barcodes: %#v", issues)
+	}
+	bad := &label.Template{
+		Size: label.Size{WidthMM: 50, HeightMM: 30}, DPI: 203,
+		Elements: []label.Element{{
+			ID: "bad", Type: label.ElementBarcode, X: 1, Y: 1, W: 40, H: 12,
+			Barcode: &label.Barcode{Symbology: "postnet", Data: "1234"}, Style: label.Style{Color: "#000000"},
+		}},
+	}
+	found := false
+	for _, issue := range Template(bad, nil, 0) {
+		if issue.Code == "barcode_invalid" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("invalid POSTNET length was not reported")
+	}
+}

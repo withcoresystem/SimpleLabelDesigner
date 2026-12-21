@@ -13,10 +13,13 @@ FreeType License terms. Key components include:
 - fogleman/gg — MIT
 - golang/freetype — FreeType License (selected option; GPLv2+ alternative is not used)
 - boombuler/barcode — MIT
+- DataMagik-ZPL-To-Image/barcode — MIT (SATO 1D/2D barcode encoders)
+- shogo82148/qrcode — MIT (Micro QR and rMQR encoders)
 - xuri/excelize — BSD-3-Clause
 - microsoft/go-mssqldb — BSD-3-Clause
 - modernc.org/sqlite — BSD-3-Clause, with SQLite public-domain and third-party notices
 - zalando/go-keyring and danieljoos/wincred — BSD-2/MIT
+- tdewolff/canvas and its PDF/font dependencies — MIT/BSD-style; see module licenses
 - golang.org/x/* — BSD-3-Clause
 
 The exact module versions are in `go.mod` / `go.sum`.
@@ -55,3 +58,33 @@ build tool and is not part of the SLD runtime.
 
 If you believe a notice is missing or incorrect, contact
 support@coresystem.vn.
+
+## Adapted code
+
+The GS1 DataBar run-length tables and construction in `pkg/render/databar.go`
+are adapted from FastReport's `BarcodeGS1` implementation, via
+`github.com/andrewloable/go-fastreport/barcode` (MIT).
+
+```text
+MIT License
+
+Copyright (c) 2026 Andrew Loable
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```

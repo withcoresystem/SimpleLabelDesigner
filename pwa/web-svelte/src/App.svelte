@@ -3,12 +3,28 @@
   import * as XLSX from 'xlsx'
   import KonvaEditor from './components/KonvaEditor.svelte'
   import Icon from './components/Icon.svelte'
-  import type { TemplateDoc } from './lib/types'
-  import { applyDataFormats, exportAllDocs, exportDoc } from './lib/core'
+  import type { EditorDoc, TemplateDoc } from './lib/types'
+  import { applyDataFormats, exportAllDocs, exportDoc, exportTemplatePages } from './lib/core'
   import { getRecord, getRows, setRows } from './lib/dataset'
   import { resolveCodePattern } from './lib/code'
   import { clearCustomFonts, listCustomFonts } from './lib/fonts'
   import defaultTemplateJson from './lib/default-template.json'
+  import { THEME_PROFILES, THEME_STORAGE_KEY, applyThemeProfile, loadThemeProfile, themeProfile, type ThemeId } from './lib/themes'
+  import { BARCODE_DEFS, DEFAULT_BARCODE_IDS } from './lib/barcodes'
+  import {
+    MAX_PAGES,
+    applyPageSettings,
+    createBlankPage,
+    duplicatePageData,
+    editorDocForPage,
+    effectivePageSettings,
+    hasPageOverrides,
+    mergePageEdit,
+    normalizeTemplateDoc,
+    pageLabel,
+    pageOverrideLines,
+    pageSettingsSnapshot,
+  } from './lib/pages'
 
   interface PrinterProfile {
     id: string
@@ -66,6 +82,19 @@
     marginRightMm: number
     marginBottomMm: number
     marginLeftMm: number
+  }
+
+  interface TablerIcon {
+    id: string
+    category?: string
+    tags?: string[]
+    body: string
+  }
+
+  interface TablerCatalog {
+    version: string
+    outline: TablerIcon[]
+    filled: TablerIcon[]
   }
 
   const BROWSER_PAPER_SIZES: Record<string, { widthMm: number; heightMm: number }> = {
@@ -133,28 +162,52 @@
     }
   }
 
-  function normalizeWebLayout(source: TemplateDoc): TemplateDoc {
-    const widthMm = Number(source.size?.widthMm || 100)
-    const heightMm = Number(source.size?.heightMm || 100)
-    return {
-      ...source,
-      layout: {
-        ...(source.layout || {}),
-        media: 'label',
-        mediaWidthMm: widthMm,
-        mediaHeightMm: heightMm,
-        columns: 1,
-        rows: 1,
-        gapXMm: 0,
-        gapYMm: 0,
-        margin: { top: 0, right: 0, bottom: 0, left: 0 },
-      },
+  const MULTIPAGE_SETTING_KEY = 'sld.multiPage'
+  function loadMultiPageSetting(): boolean {
+    try {
+      return typeof localStorage !== 'undefined' && localStorage.getItem(MULTIPAGE_SETTING_KEY) === '1'
+    } catch {
+      return false
     }
   }
 
+  const BARCODE_SETTINGS_KEY = 'sld.enabledBarcodes'
+  function loadEnabledBarcodes(): string[] {
+    try {
+      const raw = typeof localStorage !== 'undefined' ? localStorage.getItem(BARCODE_SETTINGS_KEY) : null
+      if (raw) {
+        const parsed = JSON.parse(raw) as unknown
+        if (Array.isArray(parsed)) {
+          const valid = new Set<string>(BARCODE_DEFS.map((def) => def.id))
+          const list = parsed.filter((id): id is string => typeof id === 'string' && valid.has(id))
+          if (list.length > 0) return list
+        }
+      }
+    } catch {
+      // localStorage can be unavailable in restricted browsers.
+    }
+    return [...DEFAULT_BARCODE_IDS]
+  }
+
+  function persistEnabledBarcodes(list: string[], message = ''): void {
+    const valid = new Set<string>(BARCODE_DEFS.map((def) => def.id))
+    const next = [...new Set(list.filter((id) => valid.has(id)))]
+    if (next.length === 0) {
+      status = 'Keep at least one barcode symbology enabled'
+      return
+    }
+    enabledBarcodes = next
+    try {
+      localStorage.setItem(BARCODE_SETTINGS_KEY, JSON.stringify(next))
+    } catch {
+      // Keep the in-memory setting if localStorage is unavailable.
+    }
+    if (message) status = message
+  }
+
   function blankDoc(): TemplateDoc {
-    return {
-      schemaVersion: 2,
+    return normalizeTemplateDoc({
+      schemaVersion: 3,
       id: `tpl_${Date.now().toString(36)}`,
       name: 'Untitled',
       version: 1,
@@ -169,21 +222,31 @@
         columns: 1,
         rows: 1,
       },
-      elements: [],
-    }
+      pages: [{ id: 'pg_page_1', name: 'Page 1', elements: [] }],
+    })
   }
 
-  const defaultTemplate = defaultTemplateJson as unknown as TemplateDoc
+  const defaultTemplate = normalizeTemplateDoc(defaultTemplateJson)
 
   function sampleDoc(): TemplateDoc {
     return JSON.parse(JSON.stringify(defaultTemplate)) as TemplateDoc
   }
 
   let doc = $state<TemplateDoc>(sampleDoc())
+  let activePageIndex = $state(0)
+  let editorDoc = $derived(editorDocForPage(doc, activePageIndex))
+  const pageSummaries = $derived(doc.pages.map((page, index) => ({ id: page.id, name: pageLabel(page, index), overridden: hasPageOverrides(page) })))
+  const pageEditorEntries = $derived(doc.pages.map((page, index) => ({ index, name: pageLabel(page, index), doc: editorDocForPage(doc, index) })))
+  let pendingFocusElementId = $state('')
+  let multiPageEnabled = $state(loadMultiPageSetting())
+  let enabledBarcodes = $state<string[]>(loadEnabledBarcodes())
+  let settingsOpen = $state(false)
+  let pageSettingsOpen = $state(false)
+  let pageSettingsDraft = $state({ override: false, name: '', widthMm: 150, heightMm: 100, dpi: 203, orientation: 'landscape' })
   let editorKey = $state(0)
   let db: IDBDatabase | null = null
   let dbReady = $state(false)
-  let templates = $state<Array<{ id: string; name: string; widthMm: number; heightMm: number; objects: number }>>([])
+  let templates = $state<Array<{ id: string; name: string; widthMm: number; heightMm: number; objects: number; pages: number }>>([])
   let selectedTemplate = $state('')
   let status = $state('')
   let saveTimer: ReturnType<typeof setTimeout> | undefined
@@ -206,12 +269,16 @@
   let tabWarningDismissed = $state(false)
   let storageWritable = $state(true)
   let releaseStorageLock: (() => void) | null = null
-  let editorApi = $state<Record<string, () => void> | null>(null)
+  let editorApi = $state<Record<string, (...args: any[]) => any> | null>(null)
   let editorCaps = $state({ canUndo: false, canRedo: false, hasSelection: false, canPaste: false })
   let leftPanelOpen = $state(true)
   let rightPanelOpen = $state(true)
   let exportScope = $state<'current' | 'all'>('current')
   let exportFormat = $state('pdf')
+  let exportPageScope = $state<'all' | 'current'>('all')
+  let exportOrder = $state<'record' | 'page'>('record')
+  let printPageScope = $state<'all' | 'current'>('all')
+  let printOrder = $state<'record' | 'page'>('record')
   let exportBusy = $state(false)
   let printBusy = $state(false)
   let agentPrintBusy = $state(false)
@@ -222,8 +289,8 @@
   let speed = $state(4)
 
   const AGENT_URL = 'http://127.0.0.1:17890'
-  const APP_VERSION = '1.2.1'
-  const AGENT_RELEASE_TAG = 'pwa-v1.2.1'
+  const APP_VERSION = '1.3.0'
+  const AGENT_RELEASE_TAG = 'pwa-v1.3.0'
   const AGENT_RELEASES_URL = `https://github.com/withcoresystem/SimpleLabelDesigner/releases/tag/${AGENT_RELEASE_TAG}`
   const AGENT_WINDOWS_URL = `https://github.com/withcoresystem/SimpleLabelDesigner/releases/download/${AGENT_RELEASE_TAG}/sld-agent-windows-amd64.zip`
   const AGENT_LINUX_URL = `https://github.com/withcoresystem/SimpleLabelDesigner/releases/download/${AGENT_RELEASE_TAG}/sld-agent-linux-amd64.tar.gz`
@@ -270,10 +337,34 @@
   let sqlEncrypt = $state(true)
   let agentCheckSeq = 0
   const selectedPrinter = $derived(printers.find((profile) => profile.id === printerId) ?? null)
+  const exportPageWarnings = $derived.by(() => pageWarningLines(selectedPageIndexList(exportPageScope), false))
+  const printWarnings = $derived.by(() => pageWarningLines(selectedPageIndexList(printPageScope), true))
+  const browserPrintMixed = $derived.by(() => selectedPagesMixed(selectedPageIndexList(printPageScope)))
   let dataQuery = $state('SELECT order_no, customer, qty FROM orders ORDER BY order_no')
   let dataFormats = $state('{}')
   let dataFormatSpecs = $state<Record<string, DataFormatSpec>>({})
   let formatOpen = $state(false)
+  let theme = $state<ThemeId>(loadThemeProfile())
+  const themeInfo = $derived(themeProfile(theme))
+  let iconsOpen = $state(false)
+  const appModalOpen = $derived(openOpen || saveAsOpen || exportOpen || printOpen || agentOpen || aboutOpen || storageOpen || printerSettingsOpen || dataOpen || formatOpen || iconsOpen || settingsOpen || pageSettingsOpen)
+  let iconCatalog = $state<TablerCatalog | null>(null)
+  let iconCatalogLoading = $state(false)
+  let iconCatalogError = $state('')
+  let iconSearch = $state('')
+  let iconVariant = $state<'outline' | 'filled'>('outline')
+  let iconLimit = $state(120)
+  const iconResults = $derived.by(() => {
+    if (!iconCatalog) return [] as TablerIcon[]
+    const source = iconVariant === 'filled' ? iconCatalog.filled : iconCatalog.outline
+    const terms = iconSearch.trim().toLowerCase().split(/\s+/).filter(Boolean)
+    if (!terms.length) return source
+    return source.filter((icon) => {
+      const haystack = `${icon.id} ${icon.category || ''} ${(icon.tags || []).join(' ')}`.toLowerCase()
+      return terms.every((term) => haystack.includes(term))
+    })
+  })
+  const visibleIcons = $derived(iconResults.slice(0, iconLimit))
   let formatDraftSpecs = $state<Record<string, DataFormatSpec>>({})
   let formatDraftJson = $state('{}')
   let formatBusy = $state(false)
@@ -291,6 +382,108 @@
     const name = (doc.name || '').trim()
     document.title = name ? `${name} | Simple Label Designer` : 'Simple Label Designer'
   })
+
+  function selectTheme(id: ThemeId): void {
+    theme = id
+    applyThemeProfile(id)
+    try {
+      localStorage.setItem(THEME_STORAGE_KEY, id)
+    } catch {
+      // Theme still applies for this session when storage is unavailable.
+    }
+  }
+
+  async function ensureIconCatalog(): Promise<void> {
+    if (iconCatalog || iconCatalogLoading) return
+    iconCatalogLoading = true
+    iconCatalogError = ''
+    try {
+      const response = await fetch('/tabler-icons/catalog.json', { cache: 'no-cache' })
+      if (!response.ok) throw new Error(`HTTP ${response.status}`)
+      const data = (await response.json()) as TablerCatalog
+      if (!Array.isArray(data.outline) || !Array.isArray(data.filled)) throw new Error('invalid icon catalog')
+      iconCatalog = data
+    } catch (error) {
+      iconCatalogError = `Could not load Tabler Icons catalog: ${(error as Error).message}`
+    } finally {
+      iconCatalogLoading = false
+    }
+  }
+
+  function openIconsDialog(): void {
+    iconsOpen = true
+    iconLimit = 120
+    void ensureIconCatalog()
+  }
+
+  function iconSvg(icon: TablerIcon, variant: 'outline' | 'filled', color: string): string {
+    const attrs = variant === 'filled'
+      ? `fill="${color}"`
+      : `fill="none" stroke="${color}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"`
+    return `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" ${attrs}>${icon.body}</svg>`
+  }
+
+  function utf8Base64(text: string): string {
+    const bytes = new TextEncoder().encode(text)
+    let binary = ''
+    for (let index = 0; index < bytes.length; index += 1) binary += String.fromCharCode(bytes[index])
+    return btoa(binary)
+  }
+
+  function iconDataUrl(icon: TablerIcon): string {
+    return `data:image/svg+xml;base64,${utf8Base64(iconSvg(icon, iconVariant, '#111827'))}`
+  }
+
+  function insertIcon(icon: TablerIcon): void {
+    editorApi?.insertSvgIcon?.(icon.id, iconDataUrl(icon))
+    iconsOpen = false
+    status = `Inserted icon ${icon.id}`
+  }
+
+  const agentRasterCache = new Map<string, string>()
+
+  async function rasterizeSvgSource(src: string): Promise<string> {
+    const cached = agentRasterCache.get(src)
+    if (cached) return cached
+    const img = new Image()
+    await new Promise<void>((resolve, reject) => {
+      img.onload = () => resolve()
+      img.onerror = () => reject(new Error('could not decode SVG image'))
+      img.src = src
+    })
+    const width = img.naturalWidth || 24
+    const height = img.naturalHeight || 24
+    const target = 1024
+    const scale = target / Math.max(width, height)
+    const canvas = document.createElement('canvas')
+    canvas.width = Math.max(1, Math.round(width * scale))
+    canvas.height = Math.max(1, Math.round(height * scale))
+    const ctx = canvas.getContext('2d')
+    if (!ctx) throw new Error('could not create canvas')
+    ctx.drawImage(img, 0, 0, canvas.width, canvas.height)
+    const result = canvas.toDataURL('image/png')
+    agentRasterCache.set(src, result)
+    return result
+  }
+
+  // Older agents render images through the non-SVG decoder. Convert SVG image
+  // elements to high-resolution PNG only for the agent request payload; the
+  // template keeps its original SVG source.
+  async function templateForAgent(source: EditorDoc): Promise<EditorDoc> {
+    const hasSvg = (source.elements || []).some((el) => el.type === 'image' && /^data:image\/svg\+xml/i.test(el.src || ''))
+    if (!hasSvg) return source
+    const copy = JSON.parse(JSON.stringify(source)) as EditorDoc
+    await Promise.all(copy.elements.map(async (el) => {
+      if (el.type === 'image' && /^data:image\/svg\+xml/i.test(el.src || '')) {
+        try {
+          el.src = await rasterizeSvgSource(el.src || '')
+        } catch {
+          // Keep the original source; the agent will report its own render error.
+        }
+      }
+    }))
+    return copy
+  }
 
   function openDB(): Promise<IDBDatabase> {
     return new Promise((resolve, reject) => {
@@ -325,13 +518,17 @@
     if (!db) return
     const all = await dbRequest<TemplateDoc[]>('readonly', 'templates', (s) => s.getAll())
     templates = all
-      .map((item) => ({
-        id: item.id || '',
-        name: item.name || 'Untitled',
-        widthMm: Number(item.size?.widthMm || 0),
-        heightMm: Number(item.size?.heightMm || 0),
-        objects: Array.isArray(item.elements) ? item.elements.length : 0,
-      }))
+      .map((raw) => {
+        const item = normalizeTemplateDoc(raw)
+        return {
+          id: item.id || '',
+          name: item.name || 'Untitled',
+          widthMm: Number(item.size?.widthMm || 0),
+          heightMm: Number(item.size?.heightMm || 0),
+          objects: item.pages.reduce((sum, page) => sum + (page.elements?.length || 0), 0),
+          pages: item.pages.length,
+        }
+      })
       .filter((item) => item.id)
       .sort((a, b) => a.name.localeCompare(b.name))
   }
@@ -367,9 +564,152 @@
     }, 500)
   }
 
-  function onchange(next: TemplateDoc) {
-    doc = next
+  function onEditorChange(next: EditorDoc) {
+    doc = mergePageEdit(doc, activePageIndex, next)
     scheduleAutosave()
+  }
+
+  function updatePage(index: number, mutator: (copy: TemplateDoc) => void) {
+    const copy = JSON.parse(JSON.stringify(doc)) as TemplateDoc
+    mutator(copy)
+    doc = copy
+    scheduleAutosave()
+  }
+
+  function selectPage(index: number) {
+    const nextIndex = Math.max(0, Math.min(doc.pages.length - 1, index))
+    if (nextIndex === activePageIndex) return
+    activePageIndex = nextIndex
+    editorKey += 1
+    status = `Page ${nextIndex + 1}/${doc.pages.length}: ${pageLabel(doc.pages[nextIndex], nextIndex)}`
+  }
+
+  function focusPageElement(targetPage: number, elementId: string) {
+    pendingFocusElementId = elementId
+    if (targetPage === activePageIndex) {
+      // Same page: KonvaEditor handles selection locally; no remount needed.
+      pendingFocusElementId = ''
+      return
+    }
+    selectPage(targetPage)
+  }
+
+  function moveActivePage(delta: number) {
+    if (!multiPageEnabled) return
+    const from = activePageIndex
+    const to = from + delta
+    if (to < 0 || to >= doc.pages.length) return
+    const copy = JSON.parse(JSON.stringify(doc)) as TemplateDoc
+    const [page] = copy.pages.splice(from, 1)
+    copy.pages.splice(to, 0, page)
+    doc = copy
+    activePageIndex = to
+    editorKey += 1
+    status = `Moved ${pageLabel(page, to)} to position ${to + 1}`
+    scheduleAutosave()
+  }
+
+  function addPage() {
+    if (!multiPageEnabled) return
+    if (doc.pages.length >= MAX_PAGES) {
+      status = `Page limit reached (${MAX_PAGES})`
+      return
+    }
+    const copy = JSON.parse(JSON.stringify(doc)) as TemplateDoc
+    const page = createBlankPage(copy)
+    copy.pages.splice(activePageIndex + 1, 0, page)
+    doc = copy
+    activePageIndex = activePageIndex + 1
+    editorKey += 1
+    status = `Added ${page.name}`
+    scheduleAutosave()
+  }
+
+  function duplicateActivePage() {
+    if (!multiPageEnabled) return
+    if (doc.pages.length >= MAX_PAGES) {
+      status = `Page limit reached (${MAX_PAGES})`
+      return
+    }
+    const copy = JSON.parse(JSON.stringify(doc)) as TemplateDoc
+    const page = duplicatePageData(copy, activePageIndex)
+    copy.pages.splice(activePageIndex + 1, 0, page)
+    doc = copy
+    activePageIndex = activePageIndex + 1
+    editorKey += 1
+    status = `Duplicated page as ${page.name}`
+    scheduleAutosave()
+  }
+
+  function deleteActivePage() {
+    if (!multiPageEnabled) return
+    if (doc.pages.length <= 1) return
+    const copy = JSON.parse(JSON.stringify(doc)) as TemplateDoc
+    const removed = copy.pages[activePageIndex]
+    copy.pages.splice(activePageIndex, 1)
+    doc = copy
+    activePageIndex = Math.max(0, Math.min(copy.pages.length - 1, activePageIndex))
+    editorKey += 1
+    status = `Deleted ${pageLabel(removed, activePageIndex)}`
+    scheduleAutosave()
+  }
+
+  function renamePage(index: number, name: string) {
+    const nextName = name.trim()
+    if (!nextName || !doc.pages[index]) return
+    updatePage(index, (copy) => {
+      copy.pages[index].name = nextName
+    })
+    status = `Renamed page to ${nextName}`
+  }
+
+  function openPageSettings() {
+    if (!multiPageEnabled) return
+    pageSettingsDraft = pageSettingsSnapshot(doc, activePageIndex)
+    pageSettingsOpen = true
+  }
+
+  function savePageSettings() {
+    const draft = { ...pageSettingsDraft }
+    const updatedDoc = applyPageSettings(doc, activePageIndex, draft)
+    doc = updatedDoc
+    pageSettingsOpen = false
+    editorKey += 1
+    status = `Updated page ${pageLabel(updatedDoc.pages[activePageIndex], activePageIndex)}`
+    scheduleAutosave()
+  }
+
+  function toggleMultiPage(enabled: boolean) {
+    multiPageEnabled = enabled
+    try {
+      if (enabled) localStorage.setItem(MULTIPAGE_SETTING_KEY, '1')
+      else localStorage.removeItem(MULTIPAGE_SETTING_KEY)
+    } catch {}
+    if (!enabled && doc.pages.length > 1) {
+      status = 'Multi-page authoring off; existing multi-page template pages are preserved.'
+    } else {
+      status = enabled ? 'Multi-page templates enabled' : 'Multi-page templates disabled'
+    }
+  }
+
+  function toggleBarcodeSymbology(id: string) {
+    if (enabledBarcodes.includes(id)) {
+      if (enabledBarcodes.length <= 1) {
+        status = 'Keep at least one barcode symbology enabled'
+        return
+      }
+      persistEnabledBarcodes(enabledBarcodes.filter((value) => value !== id), 'Barcode symbology hidden')
+    } else {
+      persistEnabledBarcodes([...enabledBarcodes, id], 'Barcode symbology shown')
+    }
+  }
+
+  function useCommonBarcodes() {
+    persistEnabledBarcodes([...DEFAULT_BARCODE_IDS], 'Showing common barcode symbologies only')
+  }
+
+  function enableAllBarcodes() {
+    persistEnabledBarcodes(BARCODE_DEFS.map((def) => def.id), `Enabled all ${BARCODE_DEFS.length} barcode symbologies`)
   }
 
   async function saveTemplate() {
@@ -400,10 +740,12 @@
     status = 'Loading template…'
     const found = await dbRequest<TemplateDoc | undefined>('readonly', 'templates', (s) => s.get(id))
     if (!found) return
-    doc = normalizeWebLayout(found)
+    doc = normalizeTemplateDoc(found)
+    activePageIndex = 0
+    pendingFocusElementId = ''
     editorKey += 1
     selectedTemplate = id
-    status = `Loaded ${doc.name || 'template'}`
+    status = `Loaded ${doc.name || 'template'}${doc.pages.length > 1 ? ` · ${doc.pages.length} pages` : ''}`
     scheduleAutosave()
   }
 
@@ -426,7 +768,7 @@
     const copy = JSON.parse(JSON.stringify(found)) as TemplateDoc
     copy.id = `tpl_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`
     copy.name = `${found.name || 'Untitled'} copy`
-    await dbPut('templates', normalizeWebLayout(copy))
+    await dbPut('templates', normalizeTemplateDoc(copy))
     await refreshTemplates()
     status = `Duplicated ${found.name || 'template'}`
   }
@@ -435,7 +777,7 @@
     if (!db) return
     const found = await dbRequest<TemplateDoc | undefined>('readonly', 'templates', (store) => store.get(id))
     if (!found) return
-    const blob = new Blob([JSON.stringify(normalizeWebLayout(found), null, 2)], { type: 'application/json' })
+    const blob = new Blob([JSON.stringify(normalizeTemplateDoc(found), null, 2)], { type: 'application/json' })
     downloadBlob(blob, `${(found.name || 'label').replace(/[^\w.-]+/g, '-').toLowerCase()}.sld`)
     status = `Exported ${found.name || 'template'}`
   }
@@ -454,6 +796,8 @@
     formatDraftJson = '{}'
     dynamicStatus = ''
     doc = blankDoc()
+    activePageIndex = 0
+    pendingFocusElementId = ''
     selectedTemplate = ''
     editorKey += 1
     status = 'New label'
@@ -471,15 +815,19 @@
     if (!file) return
     status = 'Opening template…'
     try {
-      const parsed = JSON.parse(await file.text()) as TemplateDoc
-      if (!parsed.size?.widthMm || !parsed.size?.heightMm || !Array.isArray(parsed.elements)) {
+      const parsed = JSON.parse(await file.text()) as Record<string, unknown>
+      const hasPages = Array.isArray(parsed.pages) && parsed.pages.length > 0
+      const hasLegacyElements = Array.isArray(parsed.elements)
+      if (!parsed.size || (!hasPages && !hasLegacyElements)) {
         throw new Error('not an SLD template')
       }
-      if (!parsed.id) parsed.id = `tpl_${Date.now().toString(36)}`
-      doc = normalizeWebLayout(parsed)
+      const normalized = normalizeTemplateDoc(parsed)
+      if (!normalized.id) normalized.id = `tpl_${Date.now().toString(36)}`
+      doc = normalized
+      activePageIndex = 0
       editorKey += 1
-      selectedTemplate = parsed.id
-      status = `Opened ${file.name}`
+      selectedTemplate = normalized.id || ''
+      status = `Opened ${file.name}${normalized.pages.length > 1 ? ` · ${normalized.pages.length} pages` : ''}`
       openOpen = false
       scheduleAutosave()
     } catch (error) {
@@ -829,11 +1177,13 @@
       const value = String(family || '').trim().toLowerCase()
       if (value) families.add(value)
     }
-    for (const element of doc.elements) {
-      add(element.style?.fontFamily)
-      for (const run of element.runs || []) add(run.fontFamily)
-      for (const row of element.table?.rows || []) {
-        for (const cell of row.cells || []) add(cell.fontFamily)
+    for (const page of doc.pages) {
+      for (const element of page.elements || []) {
+        add(element.style?.fontFamily)
+        for (const run of element.runs || []) add(run.fontFamily)
+        for (const row of element.table?.rows || []) {
+          for (const cell of row.cells || []) add(cell.fontFamily)
+        }
       }
     }
     return families
@@ -880,28 +1230,33 @@
       agentMessage = 'Pair the agent and choose a printer first'
       return
     }
+    const jobs = orderedPageJobs('all', printPageScope, printOrder)
     let printed = 0
     agentPrintBusy = true
     agentMessage = 'Syncing custom fonts to agent…'
     try {
+      const templates = await Promise.all(jobs.map((job) => templateForAgent(job.template)))
       const synced = await syncAgentFonts(token)
       agentMessage = synced
-        ? `Synced ${synced} custom font(s); printing 1/${records.length} via agent…`
-        : `Printing 1/${records.length} via agent…`
-      for (let index = 0; index < records.length; index += 1) {
-        agentMessage = `Printing ${index + 1}/${records.length} via agent…`
+        ? `Synced ${synced} custom font(s); printing 1/${jobs.length} via agent…`
+        : `Printing 1/${jobs.length} via agent…`
+      for (let index = 0; index < jobs.length; index += 1) {
+        const job = jobs[index]
+        agentMessage = `Printing ${index + 1}/${jobs.length} via agent…`
         const response = await fetch(`${AGENT_URL}/v1/print`, {
           method: 'POST',
           headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-          body: JSON.stringify({ printer: printerId, template: doc, data: withCode(records[index], index), index, copies, darkness, speed }),
+          body: JSON.stringify({ printer: printerId, template: templates[index], data: job.row, index: job.recordIndex, copies, darkness, speed }),
         })
         const data = (await response.json()) as { ok?: boolean; error?: string }
         if (!response.ok || !data.ok) throw new Error(data.error || `HTTP ${response.status}`)
         printed += 1
       }
-      agentMessage = `Printed ${printed} record(s) via agent`
+      agentMessage = doc.pages.length > 1
+        ? `Printed ${printed} page(s) via agent (${records.length} record${records.length === 1 ? '' : 's'} × ${jobs.length / records.length} page${jobs.length / records.length === 1 ? '' : 's'})`
+        : `Printed ${printed} record(s) via agent`
     } catch (error) {
-      agentMessage = `Print all failed after ${printed} record(s): ${(error as Error).message}`
+      agentMessage = `Print all failed after ${printed} page(s): ${(error as Error).message}`
     } finally {
       agentPrintBusy = false
     }
@@ -915,15 +1270,20 @@
     exportBusy = true
     status = `Exporting ${records.length} record(s)…`
     try {
-      const result = await exportAllDocs(doc, records.map((record, index) => withCode(record, index)), batchFormat)
-      const url = URL.createObjectURL(result.blob)
-      const link = document.createElement('a')
-      link.href = url
-      link.download = result.filename
-      document.body.append(link)
-      link.click()
-      link.remove()
-      setTimeout(() => URL.revokeObjectURL(url), 1000)
+      let result: { blob: Blob; filename: string }
+      if (doc.pages.length <= 1) {
+        result = await exportAllDocs(editorDocForPage(doc, 0), records.map((record, index) => withCode(record, index)), batchFormat)
+      } else {
+        const exported = await exportTemplatePages(doc, records.map((record, index) => withCode(record, index)), batchFormat, {
+          pageIndices: selectedPageIndexList(exportPageScope),
+          order: exportOrder,
+          startIndex: 0,
+          baseName: doc.name,
+          filenameSuffix: '-all',
+        })
+        result = { blob: exported.blob, filename: exported.filename }
+      }
+      downloadBlob(result.blob, result.filename)
       status = `Exported ${records.length} record(s) as ${batchFormat.toUpperCase()}`
     } catch (error) {
       status = `Batch export failed: ${(error as Error).message}`
@@ -958,17 +1318,108 @@
     exportBusy = true
     status = exportScope === 'all' ? `Exporting ${records.length} record(s)…` : 'Exporting current record…'
     try {
-      const result = exportScope === 'all'
-        ? await exportAllDocs(doc, records.map((record, index) => withCode(record, index)), exportFormat)
-        : await exportDoc(doc, withCode(getRecord(recordIndex), recordIndex), exportFormat, recordIndex)
+      const isAll = exportScope === 'all'
+      const rows = isAll ? records.map((record, index) => withCode(record, index)) : [withCode(getRecord(recordIndex), recordIndex)]
+      const startIndex = isAll ? 0 : recordIndex
+      let result: { blob: Blob; filename: string }
+      if (doc.pages.length <= 1) {
+        const singlePage = editorDocForPage(doc, 0)
+        result = isAll
+          ? await exportAllDocs(singlePage, rows, exportFormat)
+          : await exportDoc(singlePage, rows[0], exportFormat, recordIndex)
+      } else {
+        const exported = await exportTemplatePages(doc, rows, exportFormat, {
+          pageIndices: selectedPageIndexList(exportPageScope),
+          order: exportOrder,
+          startIndex,
+          baseName: doc.name,
+          filenameSuffix: isAll ? '-all' : '',
+        })
+        result = { blob: exported.blob, filename: exported.filename }
+      }
       downloadBlob(result.blob, result.filename)
-      status = `Exported ${exportScope === 'all' ? `${records.length} record(s)` : 'current record'} as ${exportFormat.toUpperCase()}`
+      const pageNote = doc.pages.length > 1 ? ` · ${selectedPageIndexList(exportPageScope).length} page${selectedPageIndexList(exportPageScope).length === 1 ? '' : 's'}` : ''
+      status = `Exported ${isAll ? `${records.length} record(s)` : 'current record'}${pageNote} as ${exportFormat.toUpperCase()}`
       exportOpen = false
     } catch (error) {
       status = `Export failed: ${(error as Error).message}`
     } finally {
       exportBusy = false
     }
+  }
+
+  function selectedPageIndexList(scope: 'all' | 'current'): number[] {
+    if (scope === 'current' || doc.pages.length <= 1) return [Math.max(0, Math.min(doc.pages.length - 1, activePageIndex))]
+    return doc.pages.map((_, index) => index)
+  }
+
+  function selectedPagesMixed(indices: number[]): boolean {
+    if (indices.length <= 1) return false
+    const first = effectivePageSettings(doc, doc.pages[indices[0]])
+    return indices.some((index) => {
+      const settings = effectivePageSettings(doc, doc.pages[index])
+      return JSON.stringify(first.size) !== JSON.stringify(settings.size) ||
+        JSON.stringify(first.layout) !== JSON.stringify(settings.layout)
+    })
+  }
+
+  function pageWarningLines(indices: number[], includePrinter: boolean): string[] {
+    if (!indices.length) return []
+    const lines: string[] = []
+    if (doc.pages.length > 1 || pageOverrideLines(doc).length) {
+      const overrides = pageOverrideLines(doc)
+      if (overrides.length) lines.push(`Page overrides: ${overrides.join('; ')}`)
+      if (indices.length > 1) {
+        const first = effectivePageSettings(doc, doc.pages[indices[0]])
+        const differs = indices.some((index) => {
+          const settings = effectivePageSettings(doc, doc.pages[index])
+          return JSON.stringify(first.size) !== JSON.stringify(settings.size) ||
+            first.dpi !== settings.dpi ||
+            JSON.stringify(first.layout) !== JSON.stringify(settings.layout)
+        })
+        if (differs) lines.push('Selected pages differ in size, DPI or layout; check printer profile / media before printing.')
+      }
+      if (includePrinter && selectedPrinter) {
+        for (const index of indices) {
+          const page = doc.pages[index]
+          const settings = effectivePageSettings(doc, page)
+          if (selectedPrinter.dpi && Number(selectedPrinter.dpi) !== settings.dpi) {
+            lines.push(`${pageLabel(page, index)} uses ${settings.dpi} dpi but printer profile is ${selectedPrinter.dpi} dpi.`)
+          }
+          if (selectedPrinter.widthMm && Math.abs(Number(selectedPrinter.widthMm) - settings.size.widthMm) > 0.5) {
+            lines.push(`${pageLabel(page, index)} width ${settings.size.widthMm} mm differs from printer profile ${selectedPrinter.widthMm} mm.`)
+          }
+          if (selectedPrinter.heightMm && Math.abs(Number(selectedPrinter.heightMm) - settings.size.heightMm) > 0.5) {
+            lines.push(`${pageLabel(page, index)} height ${settings.size.heightMm} mm differs from printer profile ${selectedPrinter.heightMm} mm.`)
+          }
+        }
+      }
+    }
+    return [...new Set(lines)]
+  }
+
+  interface PageJob {
+    row: Record<string, unknown>
+    recordIndex: number
+    pageIndex: number
+    template: EditorDoc
+  }
+
+  function orderedPageJobs(scope: 'current' | 'all', pageScope: 'all' | 'current', order: 'record' | 'page'): PageJob[] {
+    const pageIndices = selectedPageIndexList(pageScope)
+    const rows = scope === 'all'
+      ? records.map((record, index) => ({ row: withCode(record, index), index }))
+      : [{ row: withCode(getRecord(recordIndex), recordIndex), index: recordIndex }]
+    const jobs: PageJob[] = []
+    const add = (rowInfo: { row: Record<string, unknown>; index: number }, pageIndex: number) => {
+      jobs.push({ row: rowInfo.row, recordIndex: rowInfo.index, pageIndex, template: editorDocForPage(doc, pageIndex) })
+    }
+    if (order === 'page') {
+      for (const pageIndex of pageIndices) for (const rowInfo of rows) add(rowInfo, pageIndex)
+    } else {
+      for (const rowInfo of rows) for (const pageIndex of pageIndices) add(rowInfo, pageIndex)
+    }
+    return jobs
   }
 
   function withCode(record: Record<string, unknown>, index: number): Record<string, unknown> {
@@ -991,13 +1442,18 @@
     let printRoot: HTMLDivElement | null = null
     let printStyle: HTMLStyleElement | null = null
     try {
+      const jobs = orderedPageJobs(scope, printPageScope, printOrder)
+      if (!jobs.length) throw new Error('no pages to print')
+      if (selectedPagesMixed(selectedPageIndexList(printPageScope))) {
+        throw new Error('Browser print requires all selected pages to share the same size/layout. Use Export PDF or agent print for mixed page sizes.')
+      }
       const settings = browserPrintSettings
       const page = browserPageSize()
       const paperWidthMm = Math.max(1, page.widthMm)
       const paperHeightMm = Math.max(1, page.heightMm)
-      const imageWidthMm = Math.max(1, doc.size.widthMm)
-      const imageHeightMm = Math.max(1, doc.size.heightMm)
-      const exportDocSource = { ...doc, dpi: Number(settings.dpi) || 300 }
+      const firstPageSettings = effectivePageSettings(doc, doc.pages[jobs[0].pageIndex])
+      const imageWidthMm = Math.max(1, firstPageSettings.size.widthMm)
+      const imageHeightMm = Math.max(1, firstPageSettings.size.heightMm)
       const marginTopMm = Math.max(0, Number(settings.marginTopMm) || 0)
       const marginRightMm = Math.max(0, Number(settings.marginRightMm) || 0)
       const marginBottomMm = Math.max(0, Number(settings.marginBottomMm) || 0)
@@ -1006,18 +1462,18 @@
       const contentHeightMm = Math.max(0.1, paperHeightMm - marginTopMm - marginBottomMm)
       const imageXmm = Math.round((marginLeftMm + Math.max(0, (contentWidthMm - imageWidthMm) / 2)) * 1000) / 1000
       const imageYmm = Math.round((marginTopMm + Math.max(0, (contentHeightMm - imageHeightMm) / 2)) * 1000) / 1000
-      const rows = scope === 'all' ? records : [getRecord(recordIndex)]
-      const useVectorPages = rows.length > 10
+      const useVectorPages = jobs.length > 10
       const pageMarkup: string[] = []
-      for (let index = 0; index < rows.length; index += 1) {
-        status = `Preparing browser print ${index + 1}/${rows.length}…`
-        const recordIndexForRow = scope === 'all' ? index : recordIndex
+      for (let index = 0; index < jobs.length; index += 1) {
+        status = `Preparing browser print ${index + 1}/${jobs.length}…`
+        const job = jobs[index]
+        const exportDocSource = { ...job.template, dpi: Number(settings.dpi) || 300 }
         if (useVectorPages) {
-          const result = await exportDoc(exportDocSource, withCode(rows[index], recordIndexForRow), 'svg', recordIndexForRow)
+          const result = await exportDoc(exportDocSource, job.row, 'svg', job.recordIndex)
           const svgText = (await result.blob.text()).replace(/^<\?xml[^>]*>\s*/, '')
           pageMarkup.push(`<div class="sld-print-page">${svgText}</div>`)
         } else {
-          const result = await exportDoc(exportDocSource, withCode(rows[index], recordIndexForRow), 'png', recordIndexForRow)
+          const result = await exportDoc(exportDocSource, job.row, 'png', job.recordIndex)
           urls.push(URL.createObjectURL(result.blob))
         }
         await new Promise<void>((resolve) => setTimeout(resolve, 0))
@@ -1077,7 +1533,7 @@
       window.addEventListener('afterprint', cleanup, { once: true })
       setTimeout(cleanup, 120000)
       window.print()
-      status = `Browser print: ${rows.length} record${rows.length === 1 ? '' : 's'} on ${widthMm} × ${heightMm} mm ${settings.dpi} dpi`
+      status = `Browser print: ${jobs.length} page${jobs.length === 1 ? '' : 's'} on ${widthMm} × ${heightMm} mm ${settings.dpi} dpi`
     } catch (error) {
       for (const url of urls) URL.revokeObjectURL(url)
       printRoot?.remove()
@@ -1087,6 +1543,7 @@
       printBusy = false
     }
   }
+
   function browserPageSize(): { widthMm: number; heightMm: number } {
     const settings = browserPrintSettings
     const preset = BROWSER_PAPER_SIZES[settings.paper]
@@ -1585,19 +2042,29 @@
       agentMessage = 'Pair the agent and choose a printer first'
       return
     }
+    const jobs = orderedPageJobs('current', printPageScope, printOrder)
     agentPrintBusy = true
     agentMessage = 'Syncing custom fonts to agent…'
     try {
+      const templates = await Promise.all(jobs.map((job) => templateForAgent(job.template)))
       const synced = await syncAgentFonts(token)
       agentMessage = synced ? `Synced ${synced} custom font(s); printing current record…` : 'Printing current record via agent…'
-      const response = await fetch(`${AGENT_URL}/v1/print`, {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ printer: printerId, template: doc, data: withCode(getRecord(recordIndex), recordIndex), index: recordIndex, copies, darkness, speed }),
-      })
-      const data = (await response.json()) as { ok?: boolean; error?: string; bytes?: number; jobId?: string }
-      if (!response.ok || !data.ok) throw new Error(data.error || `HTTP ${response.status}`)
-      agentMessage = `Printed ${data.bytes || 0} bytes · ${data.jobId || ''}`
+      let last: { bytes?: number; jobId?: string } = {}
+      for (let index = 0; index < jobs.length; index += 1) {
+        const job = jobs[index]
+        if (jobs.length > 1) agentMessage = `Printing page ${index + 1}/${jobs.length} via agent…`
+        const response = await fetch(`${AGENT_URL}/v1/print`, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ printer: printerId, template: templates[index], data: job.row, index: job.recordIndex, copies, darkness, speed }),
+        })
+        const data = (await response.json()) as { ok?: boolean; error?: string; bytes?: number; jobId?: string }
+        if (!response.ok || !data.ok) throw new Error(data.error || `HTTP ${response.status}`)
+        last = data
+      }
+      agentMessage = jobs.length > 1
+        ? `Printed ${jobs.length} page(s) via agent`
+        : `Printed ${last.bytes || 0} bytes · ${last.jobId || ''}`
     } catch (error) {
       agentMessage = `Print failed: ${(error as Error).message}`
     } finally {
@@ -1714,8 +2181,10 @@
         formats?: string
         excel?: { fileName?: string; choice?: string; sheets?: ExcelSheet[] }
       } | undefined>('readonly', 'state', (s) => s.get('editor-current'))
-      if (saved?.template?.elements) {
-        doc = normalizeWebLayout(saved.template)
+      if (saved?.template?.pages?.length || saved?.template?.elements) {
+        doc = normalizeTemplateDoc(saved.template)
+        activePageIndex = 0
+        pendingFocusElementId = ''
         editorKey += 1
       }
       if (typeof saved?.formats === 'string') {
@@ -1749,7 +2218,32 @@
     if (agentPaired) void checkAgent()
     setInterval(() => { if (agentPaired) void checkAgent() }, 5000)
   })
+  function handleAppKeydown(event: KeyboardEvent) {
+    if (event.key !== 'Escape' || event.defaultPrevented) return
+    const closers: Array<[boolean, () => void]> = [
+      [pageSettingsOpen, () => { pageSettingsOpen = false }],
+      [settingsOpen, () => { settingsOpen = false }],
+      [iconsOpen, () => { iconsOpen = false }],
+      [formatOpen, () => { formatOpen = false }],
+      [dataOpen, () => { dataOpen = false }],
+      [printerSettingsOpen, () => { printerSettingsOpen = false }],
+      [storageOpen, () => { storageOpen = false }],
+      [aboutOpen, () => { aboutOpen = false }],
+      [agentOpen, () => { agentOpen = false }],
+      [printOpen, () => { printOpen = false }],
+      [exportOpen, () => { exportOpen = false }],
+      [saveAsOpen, () => { saveAsOpen = false }],
+      [openOpen, () => { openOpen = false }],
+    ]
+    const found = closers.find(([open]) => open)
+    if (!found) return
+    event.preventDefault()
+    found[1]()
+  }
+
 </script>
+
+<svelte:window onkeydown={handleAppKeydown} />
 
 <div class="app-shell">
   {#if updateReady}
@@ -1789,11 +2283,13 @@
       <button type="button" class="icon-action" title="Duplicate" onclick={() => editorApi?.duplicate()} disabled={!editorCaps.hasSelection}><Icon name="duplicate" size={15} /></button>
       <button type="button" class="icon-action" title="Delete" onclick={() => editorApi?.remove()} disabled={!editorCaps.hasSelection}><Icon name="trash" size={15} /></button>
       <button type="button" onclick={() => (dataOpen = true)}><Icon name="connectors" size={14} /> Data</button>
+      <button type="button" onclick={openIconsDialog}><Icon name="icons" size={14} /> SVG Icons</button>
       <div class="app-utility">
         <button type="button" class="icon-action" class:is-off={!leftPanelOpen} title={leftPanelOpen ? 'Hide objects panel' : 'Show objects panel'} onclick={() => (leftPanelOpen = !leftPanelOpen)}><Icon name="panelLeft" size={15} /></button>
         <button type="button" class="icon-action" class:is-off={!rightPanelOpen} title={rightPanelOpen ? 'Hide properties panel' : 'Show properties panel'} onclick={() => (rightPanelOpen = !rightPanelOpen)}><Icon name="panelRight" size={15} /></button>
         <span class="toolbar-divider"></span>
         <button type="button" class="icon-action" title="Validate" onclick={() => editorApi?.openValidation()}><Icon name="audit" size={15} /></button>
+        <button type="button" class="icon-action" title="Settings" onclick={() => (settingsOpen = true)}><Icon name="sliders" size={15} /></button>
         <button type="button" class="icon-action" title="Setup" onclick={() => editorApi?.openSettings()}><Icon name="settings" size={15} /></button>
         <button type="button" class="icon-action" title="Maximize" onclick={() => editorApi?.toggleFullscreen()}><Icon name="fullscreen" size={15} /></button>
         <button type="button" class="icon-action" title="Agent" onclick={openAgentModal}><Icon name="agent" size={15} /></button>
@@ -1804,9 +2300,9 @@
   </header>
 
   <div class="editor-host">
-    {#key editorKey}
+    {#key `${editorKey}:${activePageIndex}`}
       <KonvaEditor
-        {doc}
+        doc={editorDoc}
         templateId={doc.id || 'local'}
         permissions={['template.edit']}
         leftPanelOpen={leftPanelOpen}
@@ -1817,9 +2313,26 @@
         onrecordchange={(index) => { recordIndex = index }}
         appStatus={status}
         agentStatus={agentPaired ? 'Agent connected' : agentOnline ? 'Agent found' : 'Agent not configured'}
+        {theme}
+        pages={pageSummaries}
+        pageIndex={activePageIndex}
+        pageEntries={pageEditorEntries}
+        {multiPageEnabled}
+        {enabledBarcodes}
+        blockedByAppModal={appModalOpen}
+        focusElementId={pendingFocusElementId}
+        onFocusDone={() => { pendingFocusElementId = '' }}
+        onFocusElement={focusPageElement}
+        onSelectPage={selectPage}
+        onAddPage={addPage}
+        onDuplicatePage={duplicateActivePage}
+        onMovePage={moveActivePage}
+        onDeletePage={deleteActivePage}
+        onRenamePage={renamePage}
+        onPageSettings={openPageSettings}
         onready={(api) => { editorApi = api }}
         oncapabilities={(caps) => { editorCaps = caps }}
-        onchange={onchange}
+        onchange={onEditorChange}
         onthumbnail={() => {}}
         onerror={(message) => { status = message }}
       />
@@ -1849,7 +2362,7 @@
                 <div class="template-row">
                   <div class="template-info">
                     <strong>{template.name}</strong>
-                    <span>{template.widthMm || '?'} × {template.heightMm || '?'} mm · {template.objects} object{template.objects === 1 ? '' : 's'}</span>
+                    <span>{template.widthMm || '?'} × {template.heightMm || '?'} mm · {template.objects} object{template.objects === 1 ? '' : 's'}{template.pages > 1 ? ` · ${template.pages} pages` : ''}</span>
                   </div>
                   <div class="template-actions">
                     <button type="button" class="btn small primary" onclick={() => { void loadTemplate(template.id); openOpen = false }}>Open</button>
@@ -1910,7 +2423,29 @@
               </select>
             </label>
           </div>
-          <p class="hint">All-record PNG, SVG and JPEG exports are packaged as ZIP files.</p>
+          {#if doc.pages.length > 1}
+            <div class="grid2">
+              <label class="field">Pages
+                <select bind:value={exportPageScope}>
+                  <option value="all">All pages ({doc.pages.length})</option>
+                  <option value="current">Current page ({pageLabel(doc.pages[activePageIndex], activePageIndex)})</option>
+                </select>
+              </label>
+              <label class="field">Page order
+                <select bind:value={exportOrder}>
+                  <option value="record">Record → Pages</option>
+                  <option value="page">Pages → Records</option>
+                </select>
+              </label>
+            </div>
+          {/if}
+          {#if exportPageWarnings.length}
+            <div class="warn-box" role="status">
+              <strong>Page settings warning</strong>
+              <ul>{#each exportPageWarnings as line}<li>{line}</li>{/each}</ul>
+            </div>
+          {/if}
+          <p class="hint">All-record PNG, SVG and JPEG exports are packaged as ZIP files. Multiple pages with raster formats also produce a ZIP; PDF stays one multi-page document.</p>
           {#if exportFormat === 'pdf' || exportFormat === 'svg'}
             <p class="hint">Vector output: text, shapes, barcodes and tables stay editable; embedded images remain raster at their source resolution.</p>
           {/if}
@@ -1931,6 +2466,31 @@
           <button type="button" class="icon-btn" onclick={() => (printOpen = false)}>×</button>
         </div>
         <div class="modal-body">
+          {#if doc.pages.length > 1}
+            <div class="grid2">
+              <label class="field">Pages
+                <select bind:value={printPageScope}>
+                  <option value="all">All pages ({doc.pages.length})</option>
+                  <option value="current">Current page ({pageLabel(doc.pages[activePageIndex], activePageIndex)})</option>
+                </select>
+              </label>
+              <label class="field">Print order
+                <select bind:value={printOrder}>
+                  <option value="record">Record → Pages</option>
+                  <option value="page">Pages → Records</option>
+                </select>
+              </label>
+            </div>
+          {/if}
+          {#if printWarnings.length}
+            <div class="warn-box" role="status">
+              <strong>Page settings warning</strong>
+              <ul>{#each printWarnings as line}<li>{line}</li>{/each}</ul>
+            </div>
+          {/if}
+          {#if browserPrintMixed}
+            <p class="hint">Browser print is disabled because the selected pages use different sizes/layouts. Use Export PDF or agent print instead.</p>
+          {/if}
           <h3>Browser print</h3>
           <p class="hint">Opens the normal browser print dialog. Works offline and needs no agent.</p>
           <details class="print-page-setup">
@@ -1987,8 +2547,8 @@
             </div>
           </details>
           <div class="print-browser-actions">
-            <button type="button" class="btn primary" onclick={() => browserPrint('current')} disabled={printBusy}>{printBusy ? 'Preparing…' : 'Print current'}</button>
-            <button type="button" class="btn" onclick={() => browserPrint('all')} disabled={printBusy}>{printBusy ? 'Preparing…' : `Print all (${records.length})`}</button>
+            <button type="button" class="btn primary" onclick={() => browserPrint('current')} disabled={printBusy || browserPrintMixed}>{printBusy ? 'Preparing…' : 'Print current'}</button>
+            <button type="button" class="btn" onclick={() => browserPrint('all')} disabled={printBusy || browserPrintMixed}>{printBusy ? 'Preparing…' : `Print all (${records.length})`}</button>
           </div>
           <details class="optional-block" open={agentOnline || agentPaired}>
             <summary>Print via SLD Agent <span class="optional-tag">Optional</span></summary>
@@ -2092,6 +2652,7 @@
           <p class="hint">The full-featured desktop edition adds advanced importers, automation and desktop workflows.</p>
         </div>
         <div class="modal-foot">
+          <button type="button" class="btn" onclick={() => { aboutOpen = false; settingsOpen = true }}>Settings…</button>
           <button type="button" class="btn" onclick={() => { aboutOpen = false; storageOpen = true; resetMessage = '' }}>Storage &amp; reset…</button>
           <button type="button" class="btn primary" onclick={() => (aboutOpen = false)}>Close</button>
         </div>
@@ -2488,15 +3049,166 @@
       </div>
     </div>
   {/if}
+  {#if iconsOpen}
+    <div class="modal-backdrop" onclick={() => (iconsOpen = false)}>
+      <div class="modal icons-modal" onclick={(event) => event.stopPropagation()}>
+        <div class="modal-head">
+          <div>
+            <h2>SVG Icons</h2>
+            <p class="hint" style="margin:3px 0 0">Tabler Icons {iconCatalog?.version || '3.60.0'} · MIT · click an icon to insert into the label</p>
+          </div>
+          <button type="button" class="icon-btn" onclick={() => (iconsOpen = false)}>×</button>
+        </div>
+        <div class="icons-toolbar">
+          <input class="input" type="search" placeholder="Search by name, tag or category…" bind:value={iconSearch} oninput={() => (iconLimit = 120)} aria-label="Search SVG icons" />
+          <div class="icons-variant" role="group" aria-label="Icon style">
+            <button type="button" class="btn small" class:active={iconVariant === 'outline'} onclick={() => { iconVariant = 'outline'; iconLimit = 120 }}>Outline</button>
+            <button type="button" class="btn small" class:active={iconVariant === 'filled'} onclick={() => { iconVariant = 'filled'; iconLimit = 120 }}>Filled</button>
+          </div>
+        </div>
+        <div class="icons-summary">
+          {#if iconCatalogLoading}Loading Tabler Icons…{:else if iconCatalog}{iconResults.length} icons · {iconVariant}{:else}Tabler Icons{/if}
+        </div>
+        <div class="modal-body icons-body">
+          {#if iconCatalogError && !iconCatalog}
+            <div class="error-box">{iconCatalogError}</div>
+          {:else if !iconCatalog}
+            <p class="hint">Loading icon catalog…</p>
+          {:else if !iconResults.length}
+            <p class="hint">No icons match “{iconSearch}”.</p>
+          {:else}
+            <div class="icons-grid">
+              {#each visibleIcons as icon (icon.id)}
+                <button type="button" class="icon-card" title={`${icon.id}${icon.category ? ' · ' + icon.category : ''}`} onclick={() => insertIcon(icon)}>
+                  <span class="icon-preview">{@html iconSvg(icon, iconVariant, 'currentColor')}</span>
+                  <span class="icon-name">{icon.id}</span>
+                </button>
+              {/each}
+            </div>
+            {#if iconResults.length > visibleIcons.length}
+              <button type="button" class="btn icons-more" onclick={() => (iconLimit += 120)}>Show more ({iconResults.length - visibleIcons.length} remaining)</button>
+            {/if}
+          {/if}
+        </div>
+        <div class="modal-foot">
+          <span class="hint icons-foot-hint">Tabler Icons {iconCatalog?.version || '3.60.0'} · MIT · bundled for offline use</span>
+          <button type="button" class="btn primary" onclick={() => (iconsOpen = false)}>Close</button>
+        </div>
+      </div>
+    </div>
+  {/if}
+  {#if settingsOpen}
+    <div class="modal-backdrop" onclick={() => (settingsOpen = false)}>
+      <div class="modal settings-modal" onclick={(event) => event.stopPropagation()}>
+        <div class="modal-head">
+          <div>
+            <h2>Settings</h2>
+            <p class="hint" style="margin:3px 0 0">Appearance and advanced features for this browser.</p>
+          </div>
+          <button type="button" class="icon-btn" onclick={() => (settingsOpen = false)}>×</button>
+        </div>
+        <div class="modal-body">
+          <h3>Appearance</h3>
+          <div class="about-row"><span>Color scheme</span><strong>{themeInfo.label}</strong></div>
+          <div class="theme-grid" role="radiogroup" aria-label="Color scheme">
+            {#each THEME_PROFILES as profile (profile.id)}
+              <button type="button" class="theme-choice" class:active={theme === profile.id} role="radio" aria-checked={theme === profile.id} aria-label={`${profile.label} color scheme`} onclick={() => selectTheme(profile.id)}>
+                <span class="theme-swatch" style={`background:${profile.accent}`}></span>
+                <span>{profile.label}</span>
+              </button>
+            {/each}
+          </div>
+          <h3>Barcode symbologies</h3>
+          <p class="hint" style="margin:0">Common formats are enabled by default. Turn on extra 1D/2D formats only when your labels need them; they also appear in the barcode Symbology menu. A template that already uses a hidden format still shows it on the canvas and in its inspector.</p>
+          <div class="barcode-settings-actions">
+            <button type="button" class="btn small" onclick={useCommonBarcodes}>Common only</button>
+            <button type="button" class="btn small" onclick={enableAllBarcodes}>Enable all</button>
+            <span class="hint">{enabledBarcodes.length} / {BARCODE_DEFS.length} visible</span>
+          </div>
+          {#each ['1D', '2D'] as group (group)}
+            <div class="barcode-settings-group">
+              <strong>{group}</strong>
+              <div class="barcode-checks">
+                {#each BARCODE_DEFS.filter((def) => def.group === group) as def (def.id)}
+                  <label class="barcode-check" title={def.common ? 'Common format' : 'Less common format'}>
+                    <input type="checkbox" checked={enabledBarcodes.includes(def.id)} onchange={() => toggleBarcodeSymbology(def.id)} />
+                    <span>{def.label}{#if !def.common}<small>less common</small>{/if}</span>
+                  </label>
+                {/each}
+              </div>
+            </div>
+          {/each}
+          <h3>Advanced</h3>
+          <label class="settings-toggle">
+            <input type="checkbox" checked={multiPageEnabled} onchange={(event) => toggleMultiPage(event.currentTarget.checked)} />
+            <span>
+              <strong>Multi-page templates</strong>
+              <small>Enable several label pages in one template. Experimental/advanced; off by default. Pages share the same data record; page size, DPI and layout overrides are allowed with print warnings.</small>
+            </span>
+          </label>
+          {#if doc.pages.length > 1}
+            <p class="hint">Current template has {doc.pages.length} pages. Turning this off keeps existing pages; turn it back on to add or remove pages.</p>
+          {/if}
+        </div>
+        <div class="modal-foot">
+          <button type="button" class="btn primary" onclick={() => (settingsOpen = false)}>Close</button>
+        </div>
+      </div>
+    </div>
+  {/if}
+
+  {#if pageSettingsOpen}
+    <div class="modal-backdrop" onclick={() => (pageSettingsOpen = false)}>
+      <div class="modal" onclick={(event) => event.stopPropagation()}>
+        <div class="modal-head">
+          <div>
+            <h2>Page setup</h2>
+            <p class="hint" style="margin:3px 0 0">Page {activePageIndex + 1} of {doc.pages.length} · overrides apply to this page only.</p>
+          </div>
+          <button type="button" class="icon-btn" onclick={() => (pageSettingsOpen = false)}>×</button>
+        </div>
+        <div class="modal-body">
+          <label class="field">Page name
+            <input class="input" bind:value={pageSettingsDraft.name} maxlength="80" />
+          </label>
+          <label class="checkbox"><input type="checkbox" bind:checked={pageSettingsDraft.override} /> Override template size, DPI and layout for this page</label>
+          {#if pageSettingsDraft.override}
+            <div class="grid2">
+              <label class="field">Width (mm)<input class="input" type="number" min="10" step="0.1" bind:value={pageSettingsDraft.widthMm} /></label>
+              <label class="field">Height (mm)<input class="input" type="number" min="10" step="0.1" bind:value={pageSettingsDraft.heightMm} /></label>
+            </div>
+            <div class="grid2">
+              <label class="field">Orientation
+                <select class="select" bind:value={pageSettingsDraft.orientation}>
+                  <option value="landscape">Landscape</option>
+                  <option value="portrait">Portrait</option>
+                </select>
+              </label>
+              <label class="field">DPI
+                <input class="input" type="number" min="72" max="1200" bind:value={pageSettingsDraft.dpi} />
+              </label>
+            </div>
+            <p class="hint">Printing warns when pages differ in size, DPI or layout; browser print requires all selected pages to share the same size.</p>
+          {:else}
+            <p class="hint">Inherits template defaults: {doc.size.widthMm} × {doc.size.heightMm} mm · {doc.dpi || 203} dpi.</p>
+          {/if}
+        </div>
+        <div class="modal-foot">
+          <button type="button" class="btn" onclick={() => (pageSettingsOpen = false)}>Cancel</button>
+          <button type="button" class="btn primary" onclick={savePageSettings}>Apply</button>
+        </div>
+      </div>
+    </div>
+  {/if}
 </div>
 
 <style>
   :global(html, body, #app) { height: 100%; margin: 0; }
   .app-shell { height: 100%; display: flex; flex-direction: column; background: #eef2f7; font: 13px/1.4 "Noto Sans", ui-sans-serif, system-ui, sans-serif; color: #0f172a; }
-  .update-banner { display: flex; align-items: center; gap: 8px; padding: 5px 12px; background: #ecfdf5; border-bottom: 1px solid #99f6e4; color: #0f766e; font-size: 11.5px; font-weight: 600; }
+  .update-banner { display: flex; align-items: center; gap: 8px; padding: 5px 12px; background: color-mix(in srgb, var(--brand) 8%, #fff); border-bottom: 1px solid color-mix(in srgb, var(--brand) 25%, #fff); color: var(--brand); font-size: 11.5px; font-weight: 600; }
   .update-banner span { flex: 1; }
   .update-banner .btn { padding: 4px 9px; }
-  .update-banner .icon-btn { font-size: 16px; color: #0f766e; }
+  .update-banner .icon-btn { font-size: 16px; color: var(--brand); }
   .tab-banner { display: flex; align-items: center; gap: 8px; padding: 5px 12px; background: #fffbeb; border-bottom: 1px solid #fde68a; color: #92400e; font-size: 11.5px; font-weight: 600; }
   .tab-banner span { flex: 1; }
   .tab-banner .btn { padding: 4px 9px; background: #fff; }
@@ -2582,6 +3294,42 @@
   .optional-tag { padding: 1px 7px; border-radius: 999px; background: #eef2f7; color: #64748b; font-size: 9.5px; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; }
   .printer-settings-modal { width: min(1000px, calc(100vw - 32px)); }
   .print-modal { width: min(580px, calc(100vw - 32px)); }
+  .print-modal { width: min(580px, calc(100vw - 32px)); }
+  .icons-modal { width: min(920px, calc(100vw - 32px)); height: min(720px, calc(100vh - 36px)); display: flex; flex-direction: column; }
+  .icons-toolbar { display: flex; align-items: center; gap: 8px; padding: 10px 16px 0; flex: 0 0 auto; }
+  .icons-toolbar .input { flex: 1; height: 30px; padding: 0 9px; border: 1px solid #cbd5e1; border-radius: 6px; font: 12px/1.2 "Noto Sans", ui-sans-serif, sans-serif; color: #0f172a; background: #fff; }
+  .icons-toolbar .input:focus { outline: none; border-color: var(--brand); box-shadow: 0 0 0 2px color-mix(in srgb, var(--brand) 16%, transparent); }
+  .icons-variant { display: inline-flex; gap: 4px; flex: 0 0 auto; }
+  .icons-variant .btn { padding: 4px 10px; font-size: 11px; }
+  .icons-variant .btn.active { color: var(--brand); border-color: var(--brand); background: color-mix(in srgb, var(--brand) 8%, #fff); }
+  .icons-summary { padding: 6px 16px 0; color: #64748b; font-size: 11px; flex: 0 0 auto; }
+  .icons-body { padding: 10px 16px 14px; overflow: auto; align-content: start; }
+  .icons-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(86px, 1fr)); gap: 6px; }
+  .icon-card { display: flex; flex-direction: column; align-items: center; gap: 5px; min-width: 0; padding: 9px 4px 7px; border: 1px solid #dbe3ec; border-radius: 8px; background: #fff; color: #334155; font: inherit; cursor: pointer; }
+  .icon-card:hover { border-color: var(--brand); background: color-mix(in srgb, var(--brand) 6%, #fff); color: var(--brand); }
+  .icon-preview { display: flex; align-items: center; justify-content: center; width: 34px; height: 34px; }
+  .icon-preview :global(svg) { display: block; width: 28px; height: 28px; }
+  .icon-name { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #64748b; font-size: 9.5px; }
+  .icon-card:hover .icon-name { color: var(--brand); }
+  .icons-more { margin: 10px auto 0; display: flex; }
+  .icons-foot-hint { margin-right: auto; align-self: center; }
+  .icons-foot-hint { margin-right: auto; align-self: center; }
+  .settings-modal { width: min(680px, calc(100vw - 32px)); }
+  .barcode-settings-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+  .barcode-settings-actions .hint { margin-left: auto; }
+  .barcode-settings-group { display: flex; flex-direction: column; gap: 5px; padding: 8px 10px; border: 1px solid #dbe3ec; border-radius: 8px; background: #fbfcfe; }
+  .barcode-settings-group > strong { color: #64748b; font-size: 10.5px; letter-spacing: .04em; }
+  .barcode-checks { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px 12px; }
+  .barcode-check { display: flex; align-items: flex-start; gap: 6px; font-size: 11px; line-height: 1.35; color: #334155; cursor: pointer; }
+  .barcode-check input { margin-top: 1px; accent-color: var(--brand); }
+  .barcode-check small { display: block; color: #94a3b8; font-size: 9.5px; }
+  .settings-toggle { display: flex; align-items: flex-start; gap: 9px; padding: 10px 11px; border: 1px solid #dbe3ec; border-radius: 8px; background: #fbfcfe; cursor: pointer; }
+  .settings-toggle input { margin-top: 2px; accent-color: var(--brand); }
+  .settings-toggle span { display: flex; flex-direction: column; gap: 3px; }
+  .settings-toggle strong { font-size: 12px; color: #0f172a; }
+  .settings-toggle small { font-size: 11px; line-height: 1.45; color: #64748b; }
+  .warn-box { padding: 8px 10px; border: 1px solid #fde68a; border-left: 3px solid #d97706; border-radius: 7px; background: #fffbeb; color: #92400e; font-size: 11px; line-height: 1.45; }
+  .warn-box ul { margin: 4px 0 0; padding-left: 17px; }
   .about-modal { width: min(560px, calc(100vw - 32px)); }
   .storage-modal { width: min(720px, calc(100vw - 32px)); }
   .storage-body { gap: 0; }
@@ -2597,6 +3345,11 @@
   .about-row > span:first-child { color: #64748b; font-size: 11.5px; }
   .about-row strong { font-size: 12.5px; color: #0f172a; }
   .about-row a { font-size: 12px; overflow-wrap: anywhere; }
+  .theme-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin-top: 2px; }
+  .theme-choice { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border: 1px solid #dbe3ec; border-radius: 7px; background: #fff; color: #475569; font: inherit; font-size: 11.5px; font-weight: 600; text-align: left; cursor: pointer; }
+  .theme-choice:hover { border-color: #94a3b8; background: #f8fafc; }
+  .theme-choice.active { border-color: var(--brand); background: color-mix(in srgb, var(--brand) 8%, #fff); color: var(--brand); box-shadow: inset 0 0 0 1px var(--brand); }
+  .theme-swatch { width: 18px; height: 18px; flex: 0 0 auto; border-radius: 999px; border: 1px solid rgba(0,0,0,.12); box-shadow: inset 0 0 0 2px rgba(255,255,255,.65); }
   .print-browser-actions, .print-agent-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
   .print-page-setup { border: 1px solid #dbe3ec; border-radius: 7px; padding: 0 10px 10px; background: #fbfcfe; margin-bottom: 4px; }
   .print-page-setup > summary { padding: 8px 0; color: #475467; font-size: 11px; font-weight: 650; cursor: pointer; }
@@ -2617,7 +3370,7 @@
   .printer-list-items { display: flex; flex-direction: column; gap: 5px; max-height: 54vh; overflow: auto; }
   .printer-list-item { display: flex; flex-direction: column; gap: 2px; padding: 8px 9px; border: 1px solid #dbe3ec; border-radius: 8px; background: #fff; color: #334155; text-align: left; cursor: pointer; position: relative; }
   .printer-list-item:hover { border-color: #94a3b8; background: #f8fafc; }
-  .printer-list-item.active { border-color: var(--brand); background: #f0fdfa; box-shadow: inset 0 0 0 1px var(--brand); }
+  .printer-list-item.active { border-color: var(--brand); background: color-mix(in srgb, var(--brand) 8%, #fff); box-shadow: inset 0 0 0 1px var(--brand); }
   .printer-list-item strong { font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .printer-list-item span { color: #64748b; font-size: 10px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .printer-list-item em { align-self: flex-start; padding: 0 6px; border-radius: 999px; background: #fff7ed; color: #b45309; font-size: 8.5px; font-style: normal; font-weight: 800; letter-spacing: .05em; text-transform: uppercase; }

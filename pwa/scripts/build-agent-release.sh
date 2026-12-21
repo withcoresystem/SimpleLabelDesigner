@@ -9,7 +9,7 @@
 set -euo pipefail
 
 origin="${1:-}"
-version="${2:-1.2.1}"
+version="${2:-1.3.0}"
 if [ -z "$origin" ]; then
   echo "usage: $0 <pwa-origin[,more-origins]> [version]" >&2
   exit 1
@@ -24,8 +24,8 @@ cd "$root/agent"
 
 ldflags="-s -w -X main.defaultAllowedOrigins=${origin} -X main.version=${version}"
 
-GOOS=windows GOARCH=amd64 go build -trimpath -ldflags "$ldflags" -o "$out/windows/sld-agent.exe" .
-GOOS=linux GOARCH=amd64 go build -trimpath -ldflags "$ldflags" -o "$out/linux/sld-agent" .
+CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -ldflags "$ldflags" -o "$out/windows/sld-agent.exe" .
+CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags "$ldflags" -o "$out/linux/sld-agent" .
 chmod +x "$out/linux/sld-agent"
 
 cat > "$out/windows/start-agent.cmd" <<'CMD'

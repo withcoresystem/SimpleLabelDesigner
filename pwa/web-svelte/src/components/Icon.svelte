@@ -142,6 +142,16 @@
     <circle cx="12" cy="12" r="8" />
   {:else if name === 'line'}
     <path d="M4 19 20 5" />
+  {:else if name === 'sliders'}
+    <path d="M4 6h9M17 6h3M4 12h3M11 12h9M4 18h11M19 18h1" />
+    <circle cx="15" cy="6" r="2" />
+    <circle cx="9" cy="12" r="2" />
+    <circle cx="17" cy="18" r="2" />
+  {:else if name === 'icons'}
+    <rect x="3" y="3" width="7" height="7" rx="1.5" />
+    <circle cx="17.5" cy="6.5" r="3.5" />
+    <path d="M6.5 14 10 20H3l3.5-6Z" />
+    <rect x="14" y="14" width="7" height="7" rx="1.5" />
   {:else if name === 'barcode'}
     <path d="M4 5v14M7 5v14M10 5v14M14 5v14M17 5v14M20 5v14" />
   {:else if name === 'qr'}

@@ -1,0 +1,438 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>SLD PWA multi-page template test</title>
+  <style>
+    body { font: 14px/1.5 monospace; padding: 20px; background: #f8fafc; color: #0f172a; }
+    pre { background: #fff; border: 1px solid #dbe3ec; border-radius: 8px; padding: 14px; white-space: pre-wrap; }
+    iframe { width: 1400px; height: 950px; border: 1px solid #94a3b8; border-radius: 8px; }
+    .ok { color: #047857; } .err { color: #b42318; }
+  </style>
+</head>
+<body>
+  <h1>SLD PWA 1.3.0 multi-page template test</h1>
+  <pre id="out">running…</pre>
+  <iframe id="app" src="/" title="SLD Editor"></iframe>
+  <script>
+    const out = document.getElementById("out");
+    const frame = document.getElementById("app");
+    function log(line, cls = "") { const span = document.createElement("span"); span.className = cls; span.textContent = line + "\n"; out.append(span); }
+    const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+    async function waitFor(fn, timeout = 30000, label = "condition") {
+      const started = Date.now();
+      while (Date.now() - started < timeout) { try { const value = fn(); if (value) return value; } catch {} await sleep(80); }
+      throw new Error(`timeout waiting for ${label}`);
+    }
+    function waitForReal(fn, timeout = 15000, label = "condition") {
+      return new Promise((resolve, reject) => {
+        const started = Date.now();
+        const tick = () => {
+          try { const value = fn(); if (value) return resolve(value); } catch {}
+          if (Date.now() - started > timeout) return reject(new Error(`timeout waiting for ${label}`));
+          const channel = new MessageChannel();
+          channel.port1.onmessage = () => { channel.port1.close(); tick(); };
+          channel.port2.postMessage(0);
+        };
+        tick();
+      });
+    }
+    const modal = (doc, title) => [...doc.querySelectorAll(".modal")].find((item) => item.querySelector("h2")?.textContent.trim() === title);
+    const action = (doc, text) => [...doc.querySelectorAll(".app-actions button")].find((item) => item.textContent.trim() === text);
+    const toolbarIcon = (doc, title) => doc.querySelector(`.app-toolbar button[title="${title}"]`);
+    const field = (root, label) => [...root.querySelectorAll("label.field")].find((item) => item.textContent.trim().startsWith(label))?.querySelector("input,select,textarea");
+    function setInput(el, value) {
+      el.value = String(value);
+      el.dispatchEvent(new Event("input", { bubbles: true }));
+      el.dispatchEvent(new Event("change", { bubbles: true }));
+    }
+    function selectOption(el, value) {
+      el.value = value;
+      el.dispatchEvent(new Event("change", { bubbles: true }));
+    }
+    async function waitEditor(doc, win, label = "editor") {
+      await waitFor(() => doc.querySelector(".app-toolbar") && doc.querySelector("canvas"), 15000, `${label} toolbar`);
+      await waitFor(() => (doc.querySelector(".editor-statusbar .status-app")?.textContent || "").includes("Storage ready"), 15000, `${label} storage ready`);
+    }
+    async function importTemplate(doc, win, payload, name) {
+      const input = doc.querySelector('input[type="file"][accept*=".sld"]');
+      if (!input) throw new Error("template file input missing");
+      const transfer = new win.DataTransfer();
+      transfer.items.add(new win.File([JSON.stringify(payload)], name, { type: "application/json" }));
+      input.files = transfer.files;
+      input.dispatchEvent(new win.Event("change", { bubbles: true }));
+      await waitFor(() => (doc.querySelector(".editor-statusbar .status-app")?.textContent || "").includes(`Opened ${name}`), 10000, `opened ${name}`);
+    }
+    async function blobBytes(blob, limit = 400000) {
+      const buf = new Uint8Array(await blob.slice(0, limit).arrayBuffer());
+      return buf;
+    }
+    function asciiAt(bytes, offset, text) {
+      for (let i = 0; i < text.length; i += 1) if (bytes[offset + i] !== text.charCodeAt(i)) return false;
+      return true;
+    }
+
+    const downloads = [];
+    function bindDownloadCapture(targetWin) {
+      const captures = new Map();
+      const origCreate = targetWin.URL.createObjectURL.bind(targetWin.URL);
+      targetWin.URL.createObjectURL = (blob) => {
+        const url = origCreate(blob);
+        captures.set(url, blob);
+        return url;
+      };
+      targetWin.HTMLAnchorElement.prototype.click = function () {
+        if (this.download) downloads.push({ name: this.download, blob: captures.get(this.href) });
+      };
+    }
+    let started = false;
+    frame.addEventListener("load", async () => {
+      if (started) return;
+      started = true;
+      let doc = frame.contentDocument;
+      let win = frame.contentWindow;
+      let printCalls = 0;
+      try {
+        await waitEditor(doc, win);
+        bindDownloadCapture(win);
+        log("EDITOR READY", "ok");
+
+        // Requirement: multi-page is an advanced Settings toggle, off by default.
+        if (win.localStorage.getItem("sld.multiPage")) throw new Error("multi-page local setting should start unset");
+        if (doc.querySelector(".sheet-bar .sheet-add")) throw new Error("sheet add button visible while feature off");
+        toolbarIcon(doc, "Settings").click();
+        const settings = await waitFor(() => modal(doc, "Settings"), 5000, "settings modal");
+        const toggle = settings.querySelector(".settings-toggle input");
+        if (!toggle || toggle.checked) throw new Error("multi-page setting must default off");
+        toggle.click();
+        await sleep(150);
+        if (win.localStorage.getItem("sld.multiPage") !== "1") throw new Error("multi-page setting not persisted");
+        if (!doc.querySelector(".sheet-bar .sheet-add")) throw new Error("sheet add button missing after enabling multi-page");
+        [...settings.querySelectorAll(".modal-foot .btn")].find((item) => item.textContent.trim() === "Close").click();
+        await waitFor(() => !modal(doc, "Settings"), 5000, "settings close");
+        log("MULTI-PAGE SETTING OFF BY DEFAULT + ENABLE OK", "ok");
+
+        // Rename page 1 by double-clicking its sheet tab.
+        const tabByText = (text) => [...doc.querySelectorAll(".sheet-tab")].find((item) => item.textContent.includes(text));
+        tabByText("Page 1").dispatchEvent(new win.MouseEvent("dblclick", { bubbles: true }));
+        const renameInput = await waitFor(() => doc.querySelector(".sheet-rename"), 5000, "page rename input");
+        renameInput.value = "Front";
+        renameInput.dispatchEvent(new win.Event("input", { bubbles: true }));
+        renameInput.blur();
+        await waitFor(() => tabByText("Front"), 5000, "page renamed Front");
+
+        // Add page 2 and rename/override it via Page setup.
+        doc.querySelector('.sheet-bar button[aria-label="Add page"]').click();
+        await waitFor(() => doc.querySelectorAll(".sheet-tab").length === 2, 5000, "second page tab");
+        await sleep(300);
+        doc.querySelector('.sheet-bar button[aria-label="Page setup"]').click();
+        const pageSetup = await waitFor(() => modal(doc, "Page setup"), 5000, "page setup modal");
+        const nameField = field(pageSetup, "Page name");
+        setInput(nameField, "Back");
+        const overrideBox = pageSetup.querySelector(".checkbox input");
+        overrideBox.click();
+        await sleep(100);
+        setInput(field(pageSetup, "Width (mm)"), 80);
+        setInput(field(pageSetup, "Height (mm)"), 50);
+        setInput(field(pageSetup, "DPI"), 300);
+        [...pageSetup.querySelectorAll(".modal-foot .btn")].find((item) => item.textContent.trim() === "Apply").click();
+        await waitFor(() => !modal(doc, "Page setup"), 5000, "page setup close");
+        await waitFor(() => tabByText("Back") && tabByText("Back").querySelector(".sheet-override"), 5000, "page override marker");
+        const statusBarText = () => [...doc.querySelectorAll(".editor-statusbar > span")].map((item) => item.textContent).join(" | ");
+        await waitFor(() => statusBarText().includes("80 × 50 mm"), 5000, "page size status");
+        if (!statusBarText().includes("300 dpi")) throw new Error(`page override DPI not applied: ${statusBarText()}`);
+        log("PAGE RENAME + ADD + PAGE OVERRIDE (80x50 mm, 300 dpi) OK", "ok");
+
+        // Reorder pages and restore.
+        doc.querySelector('.sheet-bar button[aria-label="Move page left"]').click();
+        await waitFor(() => [...doc.querySelectorAll(".sheet-tab")].map((tab) => tab.textContent.trim())[0].includes("Back"), 5000, "page moved left");
+        doc.querySelector('.sheet-bar button[aria-label="Move page right"]').click();
+        await waitFor(() => [...doc.querySelectorAll(".sheet-tab")][0].textContent.includes("Front"), 5000, "page moved right");
+        log("PAGE REORDER OK", "ok");
+
+        // Duplicate page keeps elements and creates a unique page; then delete it.
+        tabByText("Front").click();
+        await waitFor(() => tabByText("Front").classList.contains("active"), 5000, "Front active");
+        await sleep(300);
+        const frontLayers = doc.querySelectorAll(".layer-row").length;
+        if (!frontLayers) throw new Error("default template has no layers");
+        doc.querySelector('.sheet-bar button[aria-label="Duplicate page"]').click();
+        await waitFor(() => doc.querySelectorAll(".sheet-tab").length === 3 && tabByText("Front copy"), 5000, "duplicate page tab");
+        await sleep(400);
+        if (doc.querySelectorAll(".layer-row").length < 2) throw new Error("duplicate page did not keep elements");
+        doc.querySelector('.sheet-bar button[aria-label="Delete page"]').click();
+        await waitFor(() => doc.querySelectorAll(".sheet-tab").length === 2, 5000, "delete duplicate page");
+        log("PAGE DUPLICATE + DELETE OK", "ok");
+
+        // Multi-page preview switches pages and sizes.
+        tabByText("Back").click();
+        await waitFor(() => tabByText("Back").classList.contains("active"), 5000, "Back active");
+        await sleep(400);
+        action(doc, "Preview").click();
+        let preview = await waitFor(() => modal(doc, "Preview"), 10000, "preview modal");
+        await waitFor(() => preview.querySelector("img")?.naturalWidth > 0 && !preview.querySelector(".preview-updating"), 30000, "preview image");
+        const previewSelect = preview.querySelector(".preview-page-select select");
+        if (!previewSelect || previewSelect.options.length !== 2) throw new Error("preview page selector missing both pages");
+        const backImg = preview.querySelector("img");
+        const backDims = [backImg.naturalWidth, backImg.naturalHeight];
+        const backSize = `${backDims[0]}x${backDims[1]}`;
+        if (!preview.querySelector(".modal-head").textContent.includes("Page 2/2")) throw new Error("preview header missing page position");
+        const backSrc = backImg.src;
+        selectOption(previewSelect, "0");
+        await waitFor(() => preview.querySelector(".modal-head").textContent.includes("Page 1/2") && preview.querySelector("img")?.src !== backSrc && preview.querySelector("img")?.naturalWidth > 0 && !preview.querySelector(".preview-updating"), 30000, "preview switched page");
+        const frontImg = preview.querySelector("img");
+        if (frontImg.naturalWidth === backDims[0] && frontImg.naturalHeight === backDims[1]) throw new Error(`preview page switch did not change rendered page size: ${frontImg.naturalWidth}x${frontImg.naturalHeight}`);
+        log(`MULTI-PAGE PREVIEW OK ${backSize} -> ${frontImg.naturalWidth}x${frontImg.naturalHeight}`, "ok");
+        [...preview.querySelectorAll(".modal-foot .btn")].find((item) => item.textContent.trim() === "Close").click();
+        await waitFor(() => !modal(doc, "Preview"), 5000, "preview close");
+
+        // Validation aggregates pages and jumps to the page containing a problem.
+        toolbarIcon(doc, "Validate").click();
+        let validation = await waitFor(() => modal(doc, "Validation"), 5000, "validation modal");
+        await waitFor(() => !validation.textContent.includes("Checking"), 5000, "validation loaded");
+        if (validation.querySelector(".error-box")) throw new Error(`validation error: ${validation.querySelector(".error-box").textContent}`);
+        if (!validation.textContent.includes("No issues")) throw new Error(`unexpected validation issues in default multi-page template: ${validation.textContent}`);
+        [...validation.querySelectorAll(".modal-foot .btn")].find((item) => item.textContent.trim() === "Close").click();
+        await waitFor(() => !modal(doc, "Validation"), 5000, "validation close");
+        log("MULTI-PAGE VALIDATION OK", "ok");
+
+        // Export warns about mixed page settings, PDF combines pages, raster exports ZIP.
+        action(doc, "Export").click();
+        let exportModal = await waitFor(() => modal(doc, "Export"), 5000, "export modal");
+        const exportWarning = exportModal.querySelector(".warn-box");
+        if (!exportWarning || !exportWarning.textContent.includes("Page overrides") || !exportWarning.textContent.includes("differ")) throw new Error("export mixed-page warning missing");
+        const exportFields = () => ({
+          records: field(exportModal, "Records"),
+          format: field(exportModal, "Format"),
+          pages: field(exportModal, "Pages"),
+          order: field(exportModal, "Page order"),
+        });
+        if (exportFields().pages.options.length !== 2 || exportFields().order.options.length !== 2) throw new Error("export page scope/order controls missing");
+        selectOption(exportFields().records, "current");
+        selectOption(exportFields().format, "pdf");
+        selectOption(exportFields().pages, "all");
+        const beforePdf = downloads.length;
+        [...exportModal.querySelectorAll(".modal-foot .btn")].find((item) => item.textContent.trim() === "Export").click();
+        await waitFor(() => downloads.length > beforePdf, 30000, "pdf download");
+        const pdf = downloads[downloads.length - 1];
+        if (!pdf.name.endsWith(".pdf") || pdf.blob?.type !== "application/pdf") throw new Error(`bad PDF download ${pdf.name} ${pdf.blob?.type}`);
+        const pdfBytes = await blobBytes(pdf.blob, pdf.blob.size);
+        if (!asciiAt(pdfBytes, 0, "%PDF-")) throw new Error("PDF header missing");
+        const pdfText = new TextDecoder("latin1").decode(pdfBytes);
+        const pdfPageCount = (pdfText.match(/\/Type\s*\/Page\b/g) || []).length;
+        if (pdfPageCount !== 2) throw new Error(`mixed-size multi-page PDF expected 2 pages, got ${pdfPageCount}`);
+        log(`MULTI-PAGE PDF OK ${pdf.name} (${pdfPageCount} mixed-size pages)`, "ok");
+
+        // PNG all-records / all-pages in both orders -> ZIP entry order.
+        action(doc, "Export").click();
+        exportModal = await waitFor(() => modal(doc, "Export"), 5000, "export modal 2");
+        const allRecordsText = field(exportModal, "Records").querySelector('option[value="all"]').textContent;
+        const recordCount = Number((allRecordsText.match(/\((\d+)\)/) || [])[1]);
+        if (recordCount !== 3) throw new Error(`expected 3 sample records, got ${allRecordsText}`);
+        selectOption(field(exportModal, "Records"), "all");
+        selectOption(field(exportModal, "Format"), "png");
+        selectOption(field(exportModal, "Pages"), "all");
+        selectOption(field(exportModal, "Page order"), "record");
+        let before = downloads.length;
+        [...exportModal.querySelectorAll(".modal-foot .btn")].find((item) => item.textContent.trim() === "Export").click();
+        await waitFor(() => downloads.length > before, 60000, "png record-order zip");
+        const zipRecord = downloads[downloads.length - 1];
+        if (!zipRecord.name.endsWith(".zip") || zipRecord.blob?.type !== "application/zip") throw new Error(`bad ZIP download ${zipRecord.name}`);
+        const zipBytes = await blobBytes(zipRecord.blob, zipRecord.blob.size);
+        if (!asciiAt(zipBytes, 0, "PK")) throw new Error("ZIP header missing");
+        const zipNames = (bytes) => {
+          const text = new TextDecoder("latin1").decode(bytes);
+          const names = [...text.matchAll(/[A-Za-z0-9._-]+-r(\d{4})-p(\d{2})-([A-Za-z0-9._-]+)\.(png|svg|jpe?g)/g)].map((m) => `${m[1]}-${m[2]}-${m[3]}-${m[4]}`);
+          return [...new Set(names)];
+        };
+        const orderRecord = zipNames(zipBytes);
+        if (orderRecord.length !== 6 || orderRecord[0] !== "0001-01-Front-png" || orderRecord[1] !== "0001-02-Back-png" || orderRecord[4] !== "0003-01-Front-png") {
+          throw new Error(`record->page ZIP order unexpected: ${orderRecord.join(", ")}`);
+        }
+
+        action(doc, "Export").click();
+        exportModal = await waitFor(() => modal(doc, "Export"), 5000, "export modal 3");
+        selectOption(field(exportModal, "Records"), "all");
+        selectOption(field(exportModal, "Format"), "png");
+        selectOption(field(exportModal, "Pages"), "all");
+        selectOption(field(exportModal, "Page order"), "page");
+        before = downloads.length;
+        [...exportModal.querySelectorAll(".modal-foot .btn")].find((item) => item.textContent.trim() === "Export").click();
+        await waitFor(() => downloads.length > before, 60000, "png page-order zip");
+        const zipPage = downloads[downloads.length - 1];
+        const orderPage = zipNames(await blobBytes(zipPage.blob, zipPage.blob.size));
+        if (orderPage.length !== 6 || orderPage[0] !== "0001-01-Front-png" || orderPage[1] !== "0002-01-Front-png" || orderPage[2] !== "0003-01-Front-png" || orderPage[3] !== "0001-02-Back-png") {
+          throw new Error(`page->record ZIP order unexpected: ${orderPage.join(", ")}`);
+        }
+        log("MULTI-PAGE PNG ZIP + PAGE/RECORD ORDER OK (6 entries each)", "ok");
+
+        // Current-page scope only exports the active page across records.
+        action(doc, "Export").click();
+        exportModal = await waitFor(() => modal(doc, "Export"), 5000, "export modal 4");
+        selectOption(field(exportModal, "Records"), "all");
+        selectOption(field(exportModal, "Format"), "png");
+        selectOption(field(exportModal, "Pages"), "current");
+        before = downloads.length;
+        [...exportModal.querySelectorAll(".modal-foot .btn")].find((item) => item.textContent.trim() === "Export").click();
+        await waitFor(() => downloads.length > before, 60000, "png current-page zip");
+        const currentPageZip = downloads[downloads.length - 1];
+        const currentNames = zipNames(await blobBytes(currentPageZip.blob, currentPageZip.blob.size));
+        if (currentNames.length !== 3 || currentNames.some((name) => !name.includes("-02-Back-"))) throw new Error(`current page scope unexpected: ${currentNames.join(", ")}`);
+        log("EXPORT CURRENT-PAGE SCOPE OK (3 Back pages)", "ok");
+
+        // Print warns and blocks browser print for mixed sizes; current page prints.
+        printCalls = 0;
+        Object.defineProperty(win, "print", { configurable: true, value: () => { printCalls += 1; } });
+        action(doc, "Print").click();
+        let printModal = await waitFor(() => modal(doc, "Print"), 5000, "print modal");
+        if (!printModal.querySelector(".warn-box")?.textContent.includes("Page overrides")) throw new Error("print warning missing");
+        const printButtons = () => [...printModal.querySelectorAll(".print-browser-actions button")];
+        if (!printButtons().every((button) => button.disabled)) throw new Error("mixed-size browser print buttons should be disabled");
+        selectOption(field(printModal, "Pages"), "current");
+        await waitFor(() => printButtons().every((button) => !button.disabled), 5000, "print buttons enabled for current page");
+        printButtons()[0].click();
+        await waitFor(() => printCalls === 1, 20000, "current page browser print");
+        let printRoot = doc.getElementById("sld-print-root");
+        if (printRoot?.querySelectorAll(".sld-print-page").length !== 1) throw new Error("current page browser print expected 1 page");
+        const currentPrintCss = doc.getElementById("sld-print-style")?.textContent || "";
+        if (!currentPrintCss.includes("width: 80mm") || !currentPrintCss.includes("height: 50mm")) throw new Error("overridden page size not used for browser print");
+        printRoot?.remove(); doc.getElementById("sld-print-style")?.remove();
+        printModal.parentElement.click();
+        await waitFor(() => !modal(doc, "Print"), 5000, "print close");
+        log("PRINT WARNING + MIXED-SIZE BLOCK + CURRENT PAGE PRINT OK", "ok");
+
+        // Remove override, then browser print all pages for current record (2 same-size pages).
+        doc.querySelector('.sheet-bar button[aria-label="Page setup"]').click();
+        const setup2 = await waitFor(() => modal(doc, "Page setup"), 5000, "page setup 2");
+        setup2.querySelector(".checkbox input").click();
+        await sleep(100);
+        [...setup2.querySelectorAll(".modal-foot .btn")].find((item) => item.textContent.trim() === "Apply").click();
+        await waitFor(() => !modal(doc, "Page setup"), 5000, "page setup 2 close");
+        await sleep(300);
+        action(doc, "Print").click();
+        printModal = await waitFor(() => modal(doc, "Print"), 5000, "print modal 2");
+        if (printModal.querySelector(".warn-box")) throw new Error("print warning should clear after removing page overrides");
+        if (printButtons().some((button) => button.disabled)) throw new Error("browser print should be enabled for same-size pages");
+        selectOption(field(printModal, "Pages"), "all");
+        printButtons()[0].click();
+        await waitFor(() => printCalls === 2, 20000, "multi-page browser print");
+        printRoot = doc.getElementById("sld-print-root");
+        const printedPages = printRoot ? [...printRoot.querySelectorAll(".sld-print-page")] : [];
+        if (printedPages.length !== 2) throw new Error(`browser print all pages expected 2, got ${printedPages.length}`);
+        if (printedPages.some((page) => !page.querySelector("img")?.naturalWidth)) throw new Error("multi-page browser print image missing");
+        printRoot?.remove(); doc.getElementById("sld-print-style")?.remove();
+        printModal.parentElement.click();
+        await waitFor(() => !modal(doc, "Print"), 5000, "print close 2");
+        log("BROWSER PRINT ALL PAGES OK (2 pages)", "ok");
+
+        // Turning the advanced setting off keeps existing pages and hides authoring controls.
+        toolbarIcon(doc, "Settings").click();
+        const settings2 = await waitFor(() => modal(doc, "Settings"), 5000, "settings 2");
+        settings2.querySelector(".settings-toggle input").click();
+        await sleep(150);
+        if (win.localStorage.getItem("sld.multiPage")) throw new Error("multi-page setting not cleared");
+        [...settings2.querySelectorAll(".modal-foot .btn")].find((item) => item.textContent.trim() === "Close").click();
+        await waitFor(() => !modal(doc, "Settings"), 5000, "settings 2 close");
+        if (doc.querySelector(".sheet-bar .sheet-add")) throw new Error("sheet add visible after disabling multi-page");
+        if (doc.querySelectorAll(".sheet-tab").length !== 2) throw new Error("disabling multi-page dropped existing pages");
+        if (!doc.querySelector(".sheet-hint")?.textContent.includes("Enable Multi-page")) throw new Error("multi-page disabled hint missing");
+        log("DISABLE MULTI-PAGE PRESERVES PAGES OK", "ok");
+
+        // Re-enable, save and reload to confirm v3 autosave restore keeps pages.
+        toolbarIcon(doc, "Settings").click();
+        const settings3 = await waitFor(() => modal(doc, "Settings"), 5000, "settings 3");
+        settings3.querySelector(".settings-toggle input").click();
+        await sleep(120);
+        [...settings3.querySelectorAll(".modal-foot .btn")].find((item) => item.textContent.trim() === "Close").click();
+        await waitFor(() => !modal(doc, "Settings"), 5000, "settings 3 close");
+        action(doc, "Save").click();
+        await waitForReal(() => (doc.querySelector(".editor-statusbar .status-app")?.textContent || "").includes("Saved "), 15000, "template save");
+        await sleep(300);
+        const reloaded = new Promise((resolve) => frame.addEventListener("load", resolve, { once: true }));
+        win.location.reload();
+        await reloaded;
+        doc = frame.contentDocument;
+        win = frame.contentWindow;
+        bindDownloadCapture(win);
+        await waitEditor(doc, win, "reloaded editor");
+        await waitFor(() => doc.querySelectorAll(".sheet-tab").length === 2, 15000, "reloaded multi-page tabs");
+        const reloadedTabs = [...doc.querySelectorAll(".sheet-tab")].map((tab) => tab.textContent.trim());
+        if (!reloadedTabs[0].includes("Front") || !reloadedTabs[1].includes("Back")) throw new Error(`reloaded tabs unexpected: ${reloadedTabs.join(", ")}`);
+        await waitFor(() => doc.querySelector(".sheet-bar .sheet-add"), 5000, "multi-page setting persisted after reload");
+        log("SAVE + RELOAD V3 MULTI-PAGE RESTORE OK", "ok");
+
+        // v2 single-page migration -> saved/exported as schema v3 with pages[].
+        const legacyV2 = {
+          schemaVersion: 2,
+          id: "tpl_legacy_v2",
+          name: "Legacy v2",
+          version: 1,
+          size: { widthMm: 60, heightMm: 40 },
+          dpi: 203,
+          layout: { media: "label", orientation: "landscape", mediaWidthMm: 60, mediaHeightMm: 40 },
+          elements: [
+            { id: "legacy_text", type: "text", name: "Legacy Text", x: 3, y: 3, w: 40, h: 9, z: 1, text: "{{asset_tag}}", style: { fontFamily: "Noto Sans", fontSizePt: 10, color: "#000000" } },
+          ],
+          groups: [],
+        };
+        await importTemplate(doc, win, legacyV2, "legacy-v2.sld");
+        await waitFor(() => doc.querySelectorAll(".sheet-tab").length === 1 && doc.querySelectorAll(".layer-row").length >= 1, 5000, "v2 migrated template");
+        if (![...doc.querySelectorAll(".layer-row .layer-main")].some((item) => item.textContent.includes("Legacy Text"))) throw new Error("legacy v2 element not migrated");
+        action(doc, "Save").click();
+        await waitForReal(() => (doc.querySelector(".editor-statusbar .status-app")?.textContent || "").includes("Saved "), 15000, "legacy save");
+        action(doc, "Open").click();
+        const templatesModal = await waitFor(() => modal(doc, "Templates"), 5000, "templates modal");
+        const legacyRow = [...templatesModal.querySelectorAll(".template-row")].find((row) => row.querySelector("strong")?.textContent.trim() === "Legacy v2");
+        if (!legacyRow) throw new Error("saved legacy v2 template missing from list");
+        const beforeLegacy = downloads.length;
+        [...legacyRow.querySelectorAll(".template-actions button")].find((item) => item.textContent.trim() === "Export").click();
+        await waitFor(() => downloads.length > beforeLegacy, 5000, "legacy .sld download");
+        const legacyDownload = downloads[downloads.length - 1];
+        const legacyExport = JSON.parse(await legacyDownload.blob.text());
+        if (legacyExport.schemaVersion !== 3 || !Array.isArray(legacyExport.pages) || legacyExport.pages.length !== 1) throw new Error("legacy export not migrated to schema v3 pages[]");
+        if (legacyExport.elements !== undefined || legacyExport.pages[0].elements[0]?.name !== "Legacy Text") throw new Error("legacy export shape unexpected");
+        templatesModal.parentElement.click();
+        await waitFor(() => !modal(doc, "Templates"), 5000, "templates close");
+        log("V2 -> V3 MIGRATION + V3 SAVE/EXPORT OK", "ok");
+
+        // v3 multi-page import with two missing fields -> validation aggregates both pages and jumps across pages.
+        const multiV3 = {
+          schemaVersion: 3,
+          id: "tpl_multi_validate",
+          name: "Multi Validate",
+          version: 1,
+          size: { widthMm: 100, heightMm: 50 },
+          dpi: 203,
+          layout: { media: "label", orientation: "landscape", mediaWidthMm: 100, mediaHeightMm: 50 },
+          pages: [
+            { id: "pg_front", name: "Alpha", elements: [{ id: "el_a", type: "text", name: "Missing A", x: 4, y: 4, w: 60, h: 9, z: 1, text: "{{missing_field_a}}", style: { fontFamily: "Noto Sans", fontSizePt: 10, color: "#000000" } }], groups: [] },
+            { id: "pg_back", name: "Beta", dpi: 300, size: { widthMm: 70, heightMm: 40 }, elements: [{ id: "el_b", type: "text", name: "Missing B", x: 4, y: 4, w: 60, h: 9, z: 1, text: "{{missing_field_b}}", style: { fontFamily: "Noto Sans", fontSizePt: 10, color: "#000000" } }], groups: [] },
+          ],
+        };
+        await importTemplate(doc, win, multiV3, "multi-validate.sld");
+        await waitFor(() => doc.querySelectorAll(".sheet-tab").length === 2, 5000, "imported multi-page tabs");
+        const importedTabs = [...doc.querySelectorAll(".sheet-tab")].map((tab) => tab.textContent.trim());
+        if (!importedTabs[0].includes("Alpha") || !importedTabs[1].includes("Beta") || !doc.querySelectorAll(".sheet-tab")[1].querySelector(".sheet-override")) throw new Error(`imported v3 pages/override unexpected: ${importedTabs.join(", ")}`);
+        toolbarIcon(doc, "Validate").click();
+        validation = await waitFor(() => modal(doc, "Validation"), 5000, "validation modal 2");
+        await waitFor(() => validation.textContent.includes("missing_field_a") && validation.textContent.includes("missing_field_b"), 10000, "aggregated missing fields");
+        const missingRows = [...validation.querySelectorAll(".data-warning-row")];
+        if (missingRows.length < 2 || !missingRows[0].textContent.includes("Alpha") || !missingRows[1].textContent.includes("Beta")) throw new Error("validation missing fields not tagged by page");
+        missingRows[1].click();
+        await waitFor(() => !modal(doc, "Validation"), 5000, "validation close on jump");
+        await waitFor(() => [...doc.querySelectorAll(".sheet-tab")][1]?.classList.contains("active"), 5000, "jumped to Beta page");
+        await sleep(500);
+        if (!doc.querySelector(".layer-row.active")?.textContent.includes("Missing B")) throw new Error("jump to missing field did not select element on target page");
+        log("MULTI-PAGE VALIDATION AGGREGATION + CROSS-PAGE JUMP OK", "ok");
+
+        document.body.dataset.state = "done";
+        document.title = "DONE";
+      } catch (error) {
+        log(`ERROR ${error.stack || error.message}`, "err");
+        document.body.dataset.state = "error";
+        document.title = "ERROR";
+      }
+    });
+  </script>
+</body>
+</html>

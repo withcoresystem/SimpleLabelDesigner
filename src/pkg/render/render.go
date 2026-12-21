@@ -447,14 +447,13 @@ func drawBarcode(dc *gg.Context, el label.Element, x, y, w, h, pxPerMM float64) 
 	imgH := float64(bounds.Dy())
 
 	var tw, th int
-	switch strings.ToLower(el.Barcode.Symbology) {
-	case "qr", "datamatrix", "aztec", "pdf417":
+	if isMatrixSymbology(el.Barcode.Symbology) {
 		scale := math.Min(w/imgW, availH/imgH)
 		tw = int(math.Max(1, math.Round(imgW*scale)))
 		th = int(math.Max(1, math.Round(imgH*scale)))
-	default:
-		// 1D symbologies are one dot tall at the source. Stretch them to
-		// the full available height so bars are solid, not a dashed line.
+	} else {
+		// Linear, stacked and postal symbols keep their relative vertical
+		// module heights when stretched to the element box.
 		tw = int(math.Max(1, math.Round(w)))
 		th = int(math.Max(1, math.Round(availH)))
 	}
@@ -494,7 +493,7 @@ func drawGuardBars(dc *gg.Context, el label.Element, x, y, w, availH, pxPerMM fl
 	sym := strings.ToLower(el.Barcode.Symbology)
 	var total, start, middle, end int
 	switch sym {
-	case "ean13", "upca":
+	case "ean13", "upca", "bookland":
 		total, start, middle, end = 95, 3, 5, 3
 	case "ean8":
 		total, start, middle, end = 67, 3, 5, 3
@@ -576,6 +575,13 @@ func EncodeBarcode(b *label.Barcode) (barcode.Barcode, error) {
 	case "aztec":
 		return aztec.Encode([]byte(data), 33, 0)
 	default:
+		bc, err := encodeSATOExtra(b)
+		if err != nil {
+			return nil, err
+		}
+		if bc != nil {
+			return bc, nil
+		}
 		return nil, fmt.Errorf("unsupported symbology %q", b.Symbology)
 	}
 }

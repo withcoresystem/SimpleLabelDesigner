@@ -17,11 +17,17 @@ require (
 	github.com/benoitkugler/textlayout v0.3.2 // indirect
 	github.com/benoitkugler/textprocessing v0.0.6 // indirect
 	github.com/boombuler/barcode v1.1.1 // indirect
+	github.com/dchupp/DataMagik-ZPL-To-Image v0.3.3 // indirect
 	github.com/fogleman/gg v1.3.0 // indirect
 	github.com/go-fonts/latin-modern v0.3.3 // indirect
-	github.com/go-text/typesetting v0.3.4 // indirect
+	github.com/go-text/typesetting v0.3.5 // indirect
 	github.com/golang/freetype v0.0.0-20170609003504-e2365dfdc4a0 // indirect
 	github.com/kolesa-team/go-webp v1.0.5 // indirect
+	github.com/shogo82148/float16 v0.5.0 // indirect
+	github.com/shogo82148/go-imaging v0.2.0 // indirect
+	github.com/shogo82148/int128 v0.2.0 // indirect
+	github.com/shogo82148/qrcode v0.3.2 // indirect
+	github.com/srwiley/oksvg v0.0.0-20261130192221-7226c6c68bde // indirect
 	github.com/srwiley/rasterx v0.0.0-20261128054241-78f2104be592 // indirect
 	github.com/srwiley/scanx v0.0.0-20190309010443-e94503791388 // indirect
 	github.com/tdewolff/canvas v0.0.0-20261118111642-891200a8cf2b // indirect

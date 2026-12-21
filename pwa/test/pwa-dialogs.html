@@ -1,0 +1,150 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>SLD PWA dialog close test</title>
+  <style>
+    body { font: 14px/1.5 monospace; padding: 20px; background: #f8fafc; color: #0f172a; }
+    pre { background: #fff; border: 1px solid #dbe3ec; border-radius: 8px; padding: 14px; white-space: pre-wrap; }
+    iframe { width: 1400px; height: 900px; border: 1px solid #94a3b8; border-radius: 8px; }
+    .ok { color: #047857; } .err { color: #b42318; }
+  </style>
+</head>
+<body>
+  <h1>SLD PWA dialog close test</h1>
+  <pre id="out">running…</pre>
+  <iframe id="app" src="/" title="SLD Editor"></iframe>
+  <script>
+    const out = document.getElementById("out");
+    const frame = document.getElementById("app");
+    function log(line, cls = "") { const span = document.createElement("span"); span.className = cls; span.textContent = line + "\n"; out.append(span); }
+    const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+    async function waitFor(fn, timeout = 15000, label = "condition") {
+      const started = Date.now();
+      while (Date.now() - started < timeout) { try { const value = fn(); if (value) return value; } catch {} await sleep(80); }
+      throw new Error(`timeout waiting for ${label}`);
+    }
+    const modal = (doc, title) => [...doc.querySelectorAll(".modal")].find((item) => item.querySelector("h2")?.textContent.trim() === title);
+    const action = (doc, text) => [...doc.querySelectorAll(".app-actions button")].find((item) => item.textContent.trim() === text);
+    const toolbarIcon = (doc, title) => doc.querySelector(`.app-toolbar button[title="${title}"]`);
+    const palette = (doc, name) => [...doc.querySelectorAll(".palette-btn")].find((item) => item.textContent.trim() === name);
+    const layerRow = (doc, name) => [...doc.querySelectorAll(".layer-row .layer-main")].find((item) => item.textContent.includes(name));
+    function pressEsc(doc, win, target = doc.body) {
+      const event = new win.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+      target.dispatchEvent(event);
+    }
+    function clickBackdrop(root) {
+      const backdrop = root.closest(".modal-backdrop") || root.querySelector(".modal-backdrop");
+      if (!backdrop) throw new Error("modal backdrop not found");
+      backdrop.click();
+    }
+
+    frame.addEventListener("load", async () => {
+      const doc = frame.contentDocument;
+      const win = frame.contentWindow;
+      try {
+        await waitFor(() => doc.querySelector(".app-toolbar") && doc.querySelector("canvas"), 15000, "toolbar");
+        await waitFor(() => (doc.querySelector(".editor-statusbar .status-app")?.textContent || "").includes("Storage ready"), 15000, "storage");
+        log("EDITOR READY", "ok");
+
+        // App dialog: Export closes with Esc, does not close on inside click, closes on backdrop click.
+        action(doc, "Export").click();
+        let dialog = await waitFor(() => modal(doc, "Export"), 5000, "export dialog");
+        pressEsc(doc, win);
+        await waitFor(() => !modal(doc, "Export"), 5000, "export closed by Esc");
+        action(doc, "Export").click();
+        dialog = await waitFor(() => modal(doc, "Export"), 5000, "export dialog 2");
+        dialog.querySelector(".modal-body").click();
+        await sleep(120);
+        if (!modal(doc, "Export")) throw new Error("inside click closed Export dialog");
+        clickBackdrop(dialog);
+        await waitFor(() => !modal(doc, "Export"), 5000, "export closed by backdrop");
+        log("APP DIALOG: ESC + BACKDROP CLOSE, INSIDE CLICK SAFE OK", "ok");
+
+        // Esc while focus is inside an input (SVG Icons search).
+        action(doc, "SVG Icons").click();
+        const icons = await waitFor(() => modal(doc, "SVG Icons"), 5000, "icons dialog");
+        const searchInput = icons.querySelector('input[type="search"]');
+        searchInput.focus();
+        pressEsc(doc, win, searchInput);
+        await waitFor(() => !modal(doc, "SVG Icons"), 5000, "icons closed by Esc from input");
+        log("ESC FROM INPUT CLOSES DIALOG OK (SVG Icons)", "ok");
+
+        // Settings + Templates + Print App dialogs close via Esc/backdrop.
+        toolbarIcon(doc, "Settings").click();
+        await waitFor(() => modal(doc, "Settings"), 5000, "settings");
+        pressEsc(doc, win);
+        await waitFor(() => !modal(doc, "Settings"), 5000, "settings Esc");
+        action(doc, "Open").click();
+        await waitFor(() => modal(doc, "Templates"), 5000, "templates");
+        pressEsc(doc, win);
+        await waitFor(() => !modal(doc, "Templates"), 5000, "templates Esc");
+        action(doc, "Print").click();
+        const print = await waitFor(() => modal(doc, "Print"), 5000, "print");
+        clickBackdrop(print);
+        await waitFor(() => !modal(doc, "Print"), 5000, "print backdrop");
+        log("APP DIALOGS: SETTINGS/TEMPLATES/PRINT CLOSE OK", "ok");
+
+        // Konva editor modals: Help, Setup, Validation, Preview close with Esc and backdrop.
+        const editorDialog = async (open, selector, label) => {
+          open();
+          let node = await waitFor(() => doc.querySelector(selector), 8000, `${label} open`);
+          pressEsc(doc, win);
+          await waitFor(() => !doc.querySelector(selector), 5000, `${label} Esc`);
+          open();
+          node = await waitFor(() => doc.querySelector(selector), 8000, `${label} reopen`);
+          const inner = node.querySelector(".modal-body");
+          if (inner) { inner.click(); await sleep(100); if (!doc.querySelector(selector)) throw new Error(`inside click closed ${label}`); }
+          clickBackdrop(node);
+          await waitFor(() => !doc.querySelector(selector), 5000, `${label} backdrop`);
+          log(`${label.toUpperCase()} DIALOG: ESC + BACKDROP CLOSE OK`, "ok");
+        };
+        toolbarIcon(doc, "Help").click();
+        const helpModal = await waitFor(() => doc.querySelector(".help-modal"), 8000, "help content modal");
+        for (const text of ["Appearance, Settings", "Barcode symbologies", "Barcode standards (SATO", "Multi-page templates", "SVG Icons", "Teal", "Ocean", "Graphite"]) {
+          if (!helpModal.textContent.includes(text)) throw new Error(`Help missing updated section: ${text}`);
+        }
+        pressEsc(doc, win);
+        await waitFor(() => !doc.querySelector(".help-modal"), 5000, "help close after content check");
+        log("HELP CONTENT UPDATED OK (settings, barcodes, icons, multi-page)", "ok");
+        await editorDialog(() => toolbarIcon(doc, "Help").click(), ".help-modal", "help");
+        await editorDialog(() => toolbarIcon(doc, "Setup").click(), ".settings-modal", "setup");
+        await editorDialog(() => toolbarIcon(doc, "Validate").click(), ".validation-modal", "validation");
+        await editorDialog(() => action(doc, "Preview").click(), ".preview-modal", "preview");
+
+        // App Data -> Bind fields opens the Konva data dialog; Esc/backdrop closes it.
+        const openKonvaData = async () => {
+          action(doc, "Data").click();
+          const appData = await waitFor(() => modal(doc, "Data"), 5000, "app data");
+          [...appData.querySelectorAll("button")].find((item) => item.textContent.trim() === "Bind fields").click();
+        };
+        await editorDialog(openKonvaData, ".data-modal", "data binding");
+        // close the App Data dialog if it is still open (Bind fields should close it)
+        if (modal(doc, "Data")) {
+          pressEsc(doc, win);
+          await waitFor(() => !modal(doc, "Data"), 5000, "app data close");
+        }
+
+        // Rich text dialog: palette -> Edit rich text -> Esc/backdrop.
+        palette(doc, "Rich text").click();
+        await waitFor(() => doc.querySelector(".rich-dialog") || [...doc.querySelectorAll(".inspector-section .btn")].some((item) => item.textContent.includes("Edit rich text")), 5000, "rich selected");
+        const richOpen = () => [...doc.querySelectorAll(".btn")].find((item) => item.textContent.includes("Edit rich text")).click();
+        await editorDialog(richOpen, ".rich-dialog", "rich text");
+
+        // Table dialog: palette Table -> double-click layer -> Esc/backdrop.
+        palette(doc, "Table").click();
+        await waitFor(() => layerRow(doc, "Table"), 5000, "table layer");
+        const tableOpen = () => layerRow(doc, "Table").dispatchEvent(new win.MouseEvent("dblclick", { bubbles: true }));
+        await editorDialog(tableOpen, ".table-dialog", "table");
+
+        document.body.dataset.state = "done";
+        document.title = "DONE";
+      } catch (error) {
+        log(`ERROR ${error.stack || error.message}`, "err");
+        document.body.dataset.state = "error";
+        document.title = "ERROR";
+      }
+    });
+  </script>
+</body>
+</html>

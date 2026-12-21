@@ -2,6 +2,9 @@ import { mount } from 'svelte'
 import App from './App.svelte'
 import './fonts.css'
 import './app.css'
+import { applyThemeProfile, loadThemeProfile } from './lib/themes'
+
+applyThemeProfile(loadThemeProfile())
 
 const app = mount(App, { target: document.getElementById('app')! })
 

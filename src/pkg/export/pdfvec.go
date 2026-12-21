@@ -93,3 +93,39 @@ func svgForPDF(t *label.Template, data map[string]any, index int) ([]byte, error
 	repl := fmt.Sprintf(`width="%.3f" height="%.3f"`, layout.MediaWidthMM, layout.MediaHeightMM)
 	return bytes.Replace(svg, []byte(old), []byte(repl), 1), nil
 }
+
+// PDFTemplatePage is one rendered page (template + record data) for a
+// multi-page vector PDF. Pages may have different physical sizes.
+type PDFTemplatePage struct {
+	Template *label.Template
+	Data     map[string]any
+	Index    int
+}
+
+// PDFPages renders an ordered list of template pages as one multi-page PDF.
+func PDFPages(pages []PDFTemplatePage) ([]byte, error) {
+	if len(pages) == 0 {
+		return nil, fmt.Errorf("no pages to export")
+	}
+	first, err := parsePDFCanvas(pages[0].Template, pages[0].Data, pages[0].Index)
+	if err != nil {
+		return nil, err
+	}
+	w, h := first.Size()
+	var buf bytes.Buffer
+	pdf := canvaspdf.New(&buf, w, h, nil)
+	first.RenderTo(pdf)
+	for i := 1; i < len(pages); i++ {
+		c, err := parsePDFCanvas(pages[i].Template, pages[i].Data, pages[i].Index)
+		if err != nil {
+			return nil, err
+		}
+		cw, ch := c.Size()
+		pdf.NewPage(cw, ch)
+		c.RenderTo(pdf)
+	}
+	if err := pdf.Close(); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
+}
