@@ -115,8 +115,8 @@
 
           doc.querySelector('button[title="About"]').click();
           const aboutModal = await waitFor(() => [...doc.querySelectorAll(".modal")].find((item) => item.querySelector("h2")?.textContent.includes("Web Edition")), 10000);
-          if (!aboutModal.textContent.includes("Version 1.3.0") || !aboutModal.textContent.includes("CORESYSTEM VN") || !aboutModal.textContent.includes("support@coresystem.vn")) throw new Error("about information incomplete");
-          log("ABOUT OK v1.3.0", "ok");
+          if (!aboutModal.textContent.includes("Version 1.4.0") || !aboutModal.textContent.includes("CORESYSTEM VN") || !aboutModal.textContent.includes("support@coresystem.vn")) throw new Error("about information incomplete");
+          log("ABOUT OK v1.4.0", "ok");
           [...aboutModal.querySelectorAll(".modal-foot .btn")].find((item) => item.textContent.trim() === "Close").click();
           await waitFor(() => ![...doc.querySelectorAll(".modal")].some((item) => item.querySelector("h2")?.textContent.includes("Web Edition")), 5000);
 

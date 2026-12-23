@@ -46,8 +46,8 @@ import (
 
 var (
 	// version and defaultAllowedOrigins can be overridden at build time:
-	//   go build -ldflags "-X main.version=1.3.0 -X main.defaultAllowedOrigins=https://sld.example.com"
-	version               = "1.3.0"
+	//   go build -ldflags "-X main.version=1.4.0 -X main.defaultAllowedOrigins=https://sld.example.com"
+	version               = "1.4.0"
 	defaultAllowedOrigins = ""
 )
 
@@ -97,7 +97,7 @@ type printer struct {
 	ID          string  `json:"id"`
 	Name        string  `json:"name"`
 	Protocol    string  `json:"protocol"` // tcp | file | generic
-	Language    string  `json:"language"` // zpl | tspl | zpl-raster | generic
+	Language    string  `json:"language"` // zpl | tspl | sbpl | dpl | ipl (legacy: *-raster)
 	Mode        string  `json:"mode"`     // native | raster
 	Address     string  `json:"address,omitempty"`
 	DPI         int     `json:"dpi"`
@@ -694,11 +694,21 @@ func normalizePrinter(item *printer, jobsDir string) {
 			item.Protocol = "tcp"
 		}
 	}
-	if item.Language == "zpl-raster" {
+	if strings.HasSuffix(item.Language, "-raster") {
+		item.Language = strings.TrimSuffix(item.Language, "-raster")
 		item.Mode = "raster"
-	} else if item.Language == "" || item.Language == "generic" {
+	}
+	switch item.Language {
+	case "zpl", "tspl", "sbpl", "dpl", "ipl":
+	case "":
 		item.Language = "zpl"
 		item.Mode = "native"
+	default:
+		item.Language = "zpl"
+		item.Mode = "native"
+	}
+	if item.Language == "sbpl" || item.Language == "dpl" || item.Language == "ipl" {
+		item.Mode = "raster"
 	} else if item.Mode != "raster" {
 		item.Mode = "native"
 	}
@@ -830,15 +840,19 @@ func (s *server) print(w http.ResponseWriter, r *http.Request) {
 	speed = clampInt(speed, 1, 14)
 	protocol := profile.Language
 	mode := profile.Mode
-	if protocol == "zpl-raster" {
-		protocol = "zpl"
+	if strings.HasSuffix(protocol, "-raster") {
+		protocol = strings.TrimSuffix(protocol, "-raster")
 		mode = "raster"
 	}
-	if protocol != "zpl" && protocol != "tspl" {
+	switch protocol {
+	case "zpl", "tspl", "sbpl", "dpl", "ipl":
+	default:
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "unsupported printable language " + protocol})
 		return
 	}
-	if mode != "raster" {
+	if protocol == "sbpl" || protocol == "dpl" || protocol == "ipl" {
+		mode = "raster"
+	} else if mode != "raster" {
 		mode = "native"
 	}
 	if profile.Protocol == "tcp" && strings.TrimSpace(req.Address) != "" {

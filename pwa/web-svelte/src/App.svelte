@@ -8,6 +8,7 @@
   import { getRecord, getRows, setRows } from './lib/dataset'
   import { resolveCodePattern } from './lib/code'
   import { clearCustomFonts, listCustomFonts } from './lib/fonts'
+  import { AccessPasswordRequiredError, readAccessTables } from './lib/access'
   import defaultTemplateJson from './lib/default-template.json'
   import { THEME_PROFILES, THEME_STORAGE_KEY, applyThemeProfile, loadThemeProfile, themeProfile, type ThemeId } from './lib/themes'
   import { BARCODE_DEFS, DEFAULT_BARCODE_IDS } from './lib/barcodes'
@@ -95,6 +96,29 @@
     version: string
     outline: TablerIcon[]
     filled: TablerIcon[]
+  }
+
+  interface OpenMonoIcon {
+    id: string
+    name: string
+    category: string
+    code: string
+    char: string
+  }
+
+  interface OpenMonoCharacter {
+    code: string
+    name: string
+    block: string
+    char: string
+  }
+
+  interface OpenMonoCatalog {
+    version: string
+    nerdFontsVersion: string
+    categories: string[]
+    icons: OpenMonoIcon[]
+    characters: OpenMonoCharacter[]
   }
 
   const BROWSER_PAPER_SIZES: Record<string, { widthMm: number; heightMm: number }> = {
@@ -289,8 +313,8 @@
   let speed = $state(4)
 
   const AGENT_URL = 'http://127.0.0.1:17890'
-  const APP_VERSION = '1.3.0'
-  const AGENT_RELEASE_TAG = 'pwa-v1.3.0'
+  const APP_VERSION = '1.4.0'
+  const AGENT_RELEASE_TAG = 'pwa-v1.4.0'
   const AGENT_RELEASES_URL = `https://github.com/withcoresystem/SimpleLabelDesigner/releases/tag/${AGENT_RELEASE_TAG}`
   const AGENT_WINDOWS_URL = `https://github.com/withcoresystem/SimpleLabelDesigner/releases/download/${AGENT_RELEASE_TAG}/sld-agent-windows-amd64.zip`
   const AGENT_LINUX_URL = `https://github.com/withcoresystem/SimpleLabelDesigner/releases/download/${AGENT_RELEASE_TAG}/sld-agent-linux-amd64.tar.gz`
@@ -305,6 +329,15 @@
   let agentOnline = $state(false)
   let agentPlatform = $state('')
   let agentPaired = $state(Boolean(localStorage.getItem('sld.agentToken')))
+  const agentStatusText = $derived(
+    agentOnline && agentPaired
+      ? 'Agent connected'
+      : agentOnline
+        ? 'Agent found'
+        : agentPaired
+          ? 'Agent offline'
+          : 'Agent not configured',
+  )
   let agentMessage = $state('Agent: checking…')
   let pairCode = $state('')
   let printers = $state<PrinterProfile[]>([])
@@ -326,6 +359,7 @@
   let excelSheetChoice = $state('0')
   let excelFileName = $state('')
   const excelTotalRows = $derived(excelSheets.reduce((sum, sheet) => sum + sheet.rows.length, 0))
+  const isAccessSource = $derived(/\.(mdb|accdb)$/i.test(excelFileName))
   let batchFormat = $state('pdf')
   let dataInput: HTMLInputElement | undefined
   let dataKind = $state('sqlite')
@@ -347,7 +381,8 @@
   let theme = $state<ThemeId>(loadThemeProfile())
   const themeInfo = $derived(themeProfile(theme))
   let iconsOpen = $state(false)
-  const appModalOpen = $derived(openOpen || saveAsOpen || exportOpen || printOpen || agentOpen || aboutOpen || storageOpen || printerSettingsOpen || dataOpen || formatOpen || iconsOpen || settingsOpen || pageSettingsOpen)
+  let characterOpen = $state(false)
+  const appModalOpen = $derived(openOpen || saveAsOpen || exportOpen || printOpen || agentOpen || aboutOpen || storageOpen || printerSettingsOpen || dataOpen || formatOpen || iconsOpen || characterOpen || settingsOpen || pageSettingsOpen)
   let iconCatalog = $state<TablerCatalog | null>(null)
   let iconCatalogLoading = $state(false)
   let iconCatalogError = $state('')
@@ -365,6 +400,38 @@
     })
   })
   const visibleIcons = $derived(iconResults.slice(0, iconLimit))
+  let characterTab = $state<'characters' | 'icons'>('characters')
+  let characterSearch = $state('')
+  let characterCategory = $state('all')
+  let characterBlock = $state('all')
+  let characterLimit = $state(120)
+  let characterCatalog = $state<OpenMonoCatalog | null>(null)
+  let characterLoading = $state(false)
+  let characterError = $state('')
+  const characterBlocks = $derived.by(() => {
+    if (!characterCatalog) return [] as string[]
+    return [...new Set(characterCatalog.characters.map((item) => item.block))].sort((a, b) => a.localeCompare(b))
+  })
+  const characterSearchTerms = $derived(characterSearch.trim().toLowerCase().split(/\s+/).filter(Boolean))
+  const characterResults = $derived.by(() => {
+    if (!characterCatalog) return [] as Array<OpenMonoIcon | OpenMonoCharacter>
+    const terms = characterSearchTerms
+    if (characterTab === 'icons') {
+      return characterCatalog.icons.filter((item) => {
+        if (characterCategory !== 'all' && item.category !== characterCategory) return false
+        if (!terms.length) return true
+        const haystack = `${item.id} ${item.name} ${item.category} ${item.code}`.toLowerCase()
+        return terms.every((term) => haystack.includes(term))
+      })
+    }
+    return characterCatalog.characters.filter((item) => {
+      if (characterBlock !== 'all' && item.block !== characterBlock) return false
+      if (!terms.length) return true
+      const haystack = `${item.name} ${item.block} ${item.code}`.toLowerCase()
+      return terms.every((term) => haystack.includes(term))
+    })
+  })
+  const visibleCharacterResults = $derived(characterResults.slice(0, characterLimit))
   let formatDraftSpecs = $state<Record<string, DataFormatSpec>>({})
   let formatDraftJson = $state('{}')
   let formatBusy = $state(false)
@@ -438,6 +505,44 @@
     editorApi?.insertSvgIcon?.(icon.id, iconDataUrl(icon))
     iconsOpen = false
     status = `Inserted icon ${icon.id}`
+  }
+
+  async function ensureCharacterCatalog(): Promise<void> {
+    if (characterCatalog || characterLoading) return
+    characterLoading = true
+    characterError = ''
+    try {
+      const response = await fetch('/openmono-nerd/catalog.json', { cache: 'no-cache' })
+      if (!response.ok) throw new Error(`HTTP ${response.status}`)
+      const data = (await response.json()) as OpenMonoCatalog
+      if (!Array.isArray(data.icons) || !Array.isArray(data.characters)) throw new Error('invalid character catalog')
+      characterCatalog = data
+    } catch (error) {
+      characterError = `Could not load OpenMono Nerd catalog: ${(error as Error).message}`
+    } finally {
+      characterLoading = false
+    }
+  }
+
+  function openCharacterDialog(): void {
+    characterOpen = true
+    characterLimit = 120
+    void ensureCharacterCatalog()
+    if (typeof document !== 'undefined' && document.fonts) {
+      void Promise.all([
+        document.fonts.load('16px "OpenMono Nerd"'),
+        document.fonts.load('bold 16px "OpenMono Nerd"'),
+        document.fonts.load('italic 16px "OpenMono Nerd"'),
+        document.fonts.load('bold italic 16px "OpenMono Nerd"'),
+      ]).catch(() => {})
+    }
+  }
+
+  function insertCharacterItem(item: OpenMonoIcon | OpenMonoCharacter): void {
+    const label = 'id' in item ? item.id : (item.name || `U+${item.code}`)
+    editorApi?.insertCharacter?.(item.char, label, 'OpenMono Nerd')
+    characterOpen = false
+    status = `Inserted character ${label} (U+${item.code.toUpperCase()})`
   }
 
   const agentRasterCache = new Map<string, string>()
@@ -885,6 +990,11 @@
       const day = String(value.getDate()).padStart(2, '0')
       return `${year}-${month}-${day}`
     }
+    if (typeof value === 'bigint') return value.toString()
+    if (value instanceof Uint8Array || value instanceof ArrayBuffer) {
+      return `[binary ${value.byteLength} bytes]`
+    }
+    if (ArrayBuffer.isView(value)) return `[binary ${value.byteLength} bytes]`
     return value
   }
 
@@ -919,6 +1029,28 @@
         const workbook = XLSX.read(await file.text(), { type: 'string', raw: true })
         rows = XLSX.utils.sheet_to_json(workbook.Sheets[workbook.SheetNames[0]], { defval: '', raw: true }) as Record<string, unknown>[]
         rows = normalizeImportedRows(rows)
+      } else if (name.endsWith('.mdb') || name.endsWith('.accdb')) {
+        const data = await file.arrayBuffer()
+        let password = ''
+        let tables: Array<{ name: string; rows: Record<string, unknown>[] }> | null = null
+        for (let attempt = 0; ; attempt += 1) {
+          try {
+            tables = await readAccessTables(data, password || undefined)
+            break
+          } catch (error) {
+            if (!(error instanceof AccessPasswordRequiredError)) throw error
+            if (attempt >= 3) throw new Error('Access database password was not accepted')
+            const entered = window.prompt(attempt === 0 ? `Password for ${file.name}` : 'Wrong password. Enter the Access database password again:')
+            if (entered === null) throw new Error('Access database password is required')
+            password = entered
+          }
+        }
+        sheets = (tables || [])
+          .map((table) => ({ name: table.name, rows: normalizeImportedRows(table.rows) }))
+          .filter((table) => table.rows.length > 0)
+        if (!sheets.length) throw new Error('no records found')
+        sheetChoice = '0'
+        rows = sheets[0].rows
       } else {
         const workbook = XLSX.read(await file.arrayBuffer(), { type: 'array', cellDates: true })
         sheets = workbook.SheetNames.map((sheetName) => {
@@ -1202,22 +1334,42 @@
   async function syncAgentFonts(token: string): Promise<number> {
     const families = templateFontFamilies()
     if (!families.size) return 0
+    const fonts: Array<{ family: string; style: string; data: string }> = []
     const custom = await listCustomFonts()
-    const needed = custom.filter((font) => families.has(font.family.trim().toLowerCase()))
-    if (!needed.length) return 0
-    const fonts = needed.map((font) => ({
-      family: font.family,
-      style: 'regular',
-      data: arrayBufferToBase64(font.data),
-    }))
-    const response = await fetch(`${AGENT_URL}/v1/fonts`, {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ fonts }),
-    })
-    const data = (await response.json().catch(() => ({}))) as { ok?: boolean; error?: string; count?: number }
-    if (!response.ok || !data.ok) throw new Error(data.error || `font sync HTTP ${response.status}`)
-    return Number.isFinite(Number(data.count)) ? Number(data.count) : fonts.length
+    for (const font of custom) {
+      if (!families.has(font.family.trim().toLowerCase())) continue
+      fonts.push({ family: font.family, style: 'regular', data: arrayBufferToBase64(font.data) })
+    }
+    const manifestResponse = await fetch('/fonts/manifest.json', { cache: 'no-cache' })
+    if (!manifestResponse.ok) throw new Error(`cannot load fonts manifest (HTTP ${manifestResponse.status})`)
+    const manifest = (await manifestResponse.json()) as {
+      fonts?: Array<{ family?: string; style?: string; file?: string; lazy?: boolean }>
+    }
+    for (const entry of manifest.fonts || []) {
+      if (!entry.lazy || !entry.family || !entry.style || !entry.file) continue
+      if (!families.has(entry.family.trim().toLowerCase())) continue
+      const response = await fetch(`/fonts/${entry.file}`)
+      if (!response.ok) throw new Error(`cannot load bundled font ${entry.file} (HTTP ${response.status})`)
+      fonts.push({
+        family: entry.family,
+        style: entry.style,
+        data: arrayBufferToBase64(await response.arrayBuffer()),
+      })
+    }
+    if (!fonts.length) return 0
+    let synced = 0
+    for (let index = 0; index < fonts.length; index += 8) {
+      const chunk = fonts.slice(index, index + 8)
+      const response = await fetch(`${AGENT_URL}/v1/fonts`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ fonts: chunk }),
+      })
+      const data = (await response.json().catch(() => ({}))) as { ok?: boolean; error?: string; count?: number }
+      if (!response.ok || !data.ok) throw new Error(data.error || `font sync HTTP ${response.status}`)
+      synced += Number.isFinite(Number(data.count)) ? Number(data.count) : chunk.length
+    }
+    return synced
   }
 
   async function printAllViaAgent() {
@@ -1233,12 +1385,12 @@
     const jobs = orderedPageJobs('all', printPageScope, printOrder)
     let printed = 0
     agentPrintBusy = true
-    agentMessage = 'Syncing custom fonts to agent…'
+    agentMessage = 'Syncing fonts to agent…'
     try {
       const templates = await Promise.all(jobs.map((job) => templateForAgent(job.template)))
       const synced = await syncAgentFonts(token)
       agentMessage = synced
-        ? `Synced ${synced} custom font(s); printing 1/${jobs.length} via agent…`
+        ? `Synced ${synced} font(s); printing 1/${jobs.length} via agent…`
         : `Printing 1/${jobs.length} via agent…`
       for (let index = 0; index < jobs.length; index += 1) {
         const job = jobs[index]
@@ -1667,12 +1819,28 @@
   function setPrinterLanguage(language: string) {
     if (!printerDraft) return
     printerDraft.language = language
-    printerDraft.mode = language === 'zpl-raster' ? 'raster' : 'native'
+    printerDraft.mode = language.endsWith('-raster') || ['sbpl', 'dpl', 'ipl'].includes(language) ? 'raster' : 'native'
+  }
+
+  function profileLanguageKey(profile: PrinterProfile | null | undefined): string {
+    if (!profile) return 'zpl'
+    const language = profile.language || 'zpl'
+    if (language === 'sbpl' || language === 'dpl' || language === 'ipl') return language
+    if (language.endsWith('-raster')) return language
+    if (profile.mode === 'raster' && (language === 'zpl' || language === 'tspl')) return `${language}-raster`
+    return language
   }
 
   function printerSummary(profile: PrinterProfile | null): string {
     if (!profile) return ''
-    const language = profile.language === 'tspl' ? 'TSPL' : profile.language === 'zpl-raster' ? 'ZPL raster' : 'ZPL'
+    const languageKey = profileLanguageKey(profile)
+    const language = languageKey === 'tspl' ? 'TSPL'
+      : languageKey === 'tspl-raster' ? 'TSPL raster'
+        : languageKey === 'zpl-raster' ? 'ZPL raster'
+          : languageKey === 'sbpl' ? 'SBPL raster'
+            : languageKey === 'dpl' ? 'DPL raster'
+              : languageKey === 'ipl' ? 'IPL raster'
+                : 'ZPL'
     const connection = profile.protocol === 'spool' ? 'spooler' : profile.protocol === 'usb' ? 'USB' : profile.protocol === 'file' ? 'file' : 'TCP'
     return `${connection} · ${language} · ${profile.dpi || 203} dpi · ${profile.widthMm || 0} × ${profile.heightMm || 0} mm · dark ${profile.darkness ?? 15} · speed ${profile.speed ?? 4}`
   }
@@ -1797,18 +1965,28 @@
     return true
   }
 
+  async function fetchAgent(input: string, init?: RequestInit): Promise<Response> {
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(), 2500)
+    try {
+      return await fetch(input, { ...init, signal: controller.signal })
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+
   async function checkAgent() {
     const seq = ++agentCheckSeq
     agentPaired = Boolean(localStorage.getItem('sld.agentToken'))
     try {
-      const health = await fetch(`${AGENT_URL}/v1/health`).then((r) => r.json())
+      const health = await fetchAgent(`${AGENT_URL}/v1/health`).then((r) => r.json())
       if (seq !== agentCheckSeq) return
       if (!health?.ok) throw new Error('Agent is not ready')
       agentOnline = true
       agentPlatform = String(health.platform || '')
       if (agentPaired) {
         const token = localStorage.getItem('sld.agentToken') || ''
-        const response = await fetch(`${AGENT_URL}/v1/printers`, {
+        const response = await fetchAgent(`${AGENT_URL}/v1/printers`, {
           headers: { Authorization: `Bearer ${token}` },
         })
         if (seq !== agentCheckSeq) return
@@ -2044,11 +2222,11 @@
     }
     const jobs = orderedPageJobs('current', printPageScope, printOrder)
     agentPrintBusy = true
-    agentMessage = 'Syncing custom fonts to agent…'
+    agentMessage = 'Syncing fonts to agent…'
     try {
       const templates = await Promise.all(jobs.map((job) => templateForAgent(job.template)))
       const synced = await syncAgentFonts(token)
-      agentMessage = synced ? `Synced ${synced} custom font(s); printing current record…` : 'Printing current record via agent…'
+      agentMessage = synced ? `Synced ${synced} font(s); printing current record…` : 'Printing current record via agent…'
       let last: { bytes?: number; jobId?: string } = {}
       for (let index = 0; index < jobs.length; index += 1) {
         const job = jobs[index]
@@ -2215,8 +2393,18 @@
       status = `Storage unavailable: ${(error as Error).message}`
     }
     if (dataProfileId && dataProfiles.some((profile) => profile.id === dataProfileId)) applyDataProfile(dataProfileId)
-    if (agentPaired) void checkAgent()
-    setInterval(() => { if (agentPaired) void checkAgent() }, 5000)
+  })
+  onMount(() => {
+    const refresh = () => { if (!document.hidden) void checkAgent() }
+    refresh()
+    const timer = window.setInterval(refresh, 5000)
+    window.addEventListener('focus', refresh)
+    document.addEventListener('visibilitychange', refresh)
+    return () => {
+      window.clearInterval(timer)
+      window.removeEventListener('focus', refresh)
+      document.removeEventListener('visibilitychange', refresh)
+    }
   })
   function handleAppKeydown(event: KeyboardEvent) {
     if (event.key !== 'Escape' || event.defaultPrevented) return
@@ -2224,6 +2412,7 @@
       [pageSettingsOpen, () => { pageSettingsOpen = false }],
       [settingsOpen, () => { settingsOpen = false }],
       [iconsOpen, () => { iconsOpen = false }],
+      [characterOpen, () => { characterOpen = false }],
       [formatOpen, () => { formatOpen = false }],
       [dataOpen, () => { dataOpen = false }],
       [printerSettingsOpen, () => { printerSettingsOpen = false }],
@@ -2284,6 +2473,7 @@
       <button type="button" class="icon-action" title="Delete" onclick={() => editorApi?.remove()} disabled={!editorCaps.hasSelection}><Icon name="trash" size={15} /></button>
       <button type="button" onclick={() => (dataOpen = true)}><Icon name="connectors" size={14} /> Data</button>
       <button type="button" onclick={openIconsDialog}><Icon name="icons" size={14} /> SVG Icons</button>
+      <button type="button" onclick={openCharacterDialog}><Icon name="text" size={14} /> Character</button>
       <div class="app-utility">
         <button type="button" class="icon-action" class:is-off={!leftPanelOpen} title={leftPanelOpen ? 'Hide objects panel' : 'Show objects panel'} onclick={() => (leftPanelOpen = !leftPanelOpen)}><Icon name="panelLeft" size={15} /></button>
         <button type="button" class="icon-action" class:is-off={!rightPanelOpen} title={rightPanelOpen ? 'Hide properties panel' : 'Show properties panel'} onclick={() => (rightPanelOpen = !rightPanelOpen)}><Icon name="panelRight" size={15} /></button>
@@ -2312,7 +2502,7 @@
         dataRecords={records}
         onrecordchange={(index) => { recordIndex = index }}
         appStatus={status}
-        agentStatus={agentPaired ? 'Agent connected' : agentOnline ? 'Agent found' : 'Agent not configured'}
+        agentStatus={agentStatusText}
         {theme}
         pages={pageSummaries}
         pageIndex={activePageIndex}
@@ -2340,7 +2530,7 @@
   </div>
 
   <input bind:this={fileInput} type="file" accept=".sld,application/json" class="hidden-input" onchange={onFile} />
-  <input bind:this={dataInput} type="file" accept=".json,.csv,.tsv,.xlsx,.xls" class="hidden-input" onchange={importData} />
+  <input bind:this={dataInput} type="file" accept=".json,.csv,.tsv,.xlsx,.xls,.mdb,.accdb" class="hidden-input" onchange={importData} />
 
   {#if openOpen}
     <div class="modal-backdrop" onclick={() => (openOpen = false)}>
@@ -2792,10 +2982,14 @@
               {/if}
               <div class="grid2">
                 <label class="field">Language
-                  <select value={printerDraft.language || 'zpl'} onchange={(event) => setPrinterLanguage(event.currentTarget.value)}>
+                  <select value={profileLanguageKey(printerDraft)} onchange={(event) => setPrinterLanguage(event.currentTarget.value)}>
                     <option value="zpl">ZPL native</option>
                     <option value="tspl">TSPL native</option>
                     <option value="zpl-raster">ZPL raster (exact preview)</option>
+                    <option value="tspl-raster">TSPL raster (exact preview)</option>
+                    <option value="sbpl">SBPL / SATO raster</option>
+                    <option value="dpl">DPL / Datamax raster</option>
+                    <option value="ipl">IPL / Intermec raster</option>
                   </select>
                 </label>
                 <label class="field">Connection
@@ -2864,20 +3058,20 @@
         <div class="modal-body">
           <h3>Static data</h3>
           <div class="row spread">
-            <button type="button" class="btn" onclick={() => dataInput?.click()}>Import JSON / CSV / Excel</button>
+            <button type="button" class="btn" onclick={() => dataInput?.click()}>Import JSON / CSV / Excel / Access</button>
             <span class="hint">{records.length} record(s)</span>
           </div>
-          <p class="hint">JSON, CSV, TSV and Excel work offline and are stored locally in this browser. No agent required. Multi-sheet Excel workbooks let you choose a worksheet or combine all worksheets.</p>
+          <p class="hint">JSON, CSV, TSV, Excel and Microsoft Access (.mdb/.accdb) work offline and are stored locally in this browser. No agent required. Multi-sheet Excel workbooks and Access tables let you choose a worksheet/table or combine all.</p>
           {#if excelSheets.length}
-            <p class="hint">Excel source: <span class="mono">{excelFileName || 'workbook'}</span> · {excelSheetChoice === 'all' ? 'all worksheets' : (excelSheets[Number(excelSheetChoice)]?.name || 'sheet')}</p>
+            <p class="hint">{isAccessSource ? 'Access source' : 'Excel source'}: <span class="mono">{excelFileName || (isAccessSource ? 'database' : 'workbook')}</span> · {excelSheetChoice === 'all' ? (isAccessSource ? 'all tables' : 'all worksheets') : (excelSheets[Number(excelSheetChoice)]?.name || (isAccessSource ? 'table' : 'sheet'))}</p>
           {/if}
           {#if excelSheets.length > 1}
-            <label class="field">Worksheet
+            <label class="field">{isAccessSource ? 'Table' : 'Worksheet'}
               <select value={excelSheetChoice} onchange={(event) => selectExcelSheet(event.currentTarget.value)}>
                 {#each excelSheets as sheet, index (sheet.name)}
                   <option value={String(index)}>{sheet.name} ({sheet.rows.length})</option>
                 {/each}
-                <option value="all">All worksheets ({excelTotalRows})</option>
+                <option value="all">{isAccessSource ? 'All tables' : 'All worksheets'} ({excelTotalRows})</option>
               </select>
             </label>
           {/if}
@@ -3093,6 +3287,69 @@
         <div class="modal-foot">
           <span class="hint icons-foot-hint">Tabler Icons {iconCatalog?.version || '3.60.0'} · MIT · bundled for offline use</span>
           <button type="button" class="btn primary" onclick={() => (iconsOpen = false)}>Close</button>
+        </div>
+      </div>
+    </div>
+  {/if}
+  {#if characterOpen}
+    <div class="modal-backdrop" onclick={() => (characterOpen = false)}>
+      <div class="modal icons-modal character-modal" onclick={(event) => event.stopPropagation()}>
+        <div class="modal-head">
+          <div>
+            <h2>Character</h2>
+            <p class="hint" style="margin:3px 0 0">OpenMono Nerd {characterCatalog?.version || '1.002'} · {characterCatalog?.characters.length ? `${characterCatalog.characters.length} characters + ${characterCatalog.icons.length} icons` : 'bundled font + Nerd Fonts icons'} · click to insert as text</p>
+          </div>
+          <button type="button" class="icon-btn" onclick={() => (characterOpen = false)}>×</button>
+        </div>
+        <div class="character-tabs" role="tablist" aria-label="Character set">
+          <button type="button" class="btn small" class:active={characterTab === 'characters'} onclick={() => { characterTab = 'characters'; characterLimit = 120 }}>Characters</button>
+          <button type="button" class="btn small" class:active={characterTab === 'icons'} onclick={() => { characterTab = 'icons'; characterLimit = 120 }}>Nerd Icons</button>
+        </div>
+        <div class="icons-toolbar character-toolbar">
+          <input class="input" type="search" placeholder={characterTab === 'icons' ? 'Search Nerd icons by name…' : 'Search characters by name, block or U+ code…'} bind:value={characterSearch} oninput={() => (characterLimit = 120)} aria-label="Search characters" />
+          {#if characterTab === 'icons'}
+            <select class="select" value={characterCategory} onchange={(event) => { characterCategory = event.currentTarget.value; characterLimit = 120 }} aria-label="Icon category">
+              <option value="all">All categories</option>
+              {#each characterCatalog?.categories || [] as category}
+                <option value={category}>{category}</option>
+              {/each}
+            </select>
+          {:else}
+            <select class="select" value={characterBlock} onchange={(event) => { characterBlock = event.currentTarget.value; characterLimit = 120 }} aria-label="Unicode block">
+              <option value="all">All blocks</option>
+              {#each characterBlocks as block}
+                <option value={block}>{block}</option>
+              {/each}
+            </select>
+          {/if}
+        </div>
+        <div class="icons-summary">
+          {#if characterLoading}Loading OpenMono Nerd…{:else if characterCatalog}{characterResults.length} {characterTab === 'icons' ? 'icons' : 'characters'} · OpenMono Nerd{:else}OpenMono Nerd{/if}
+        </div>
+        <div class="modal-body icons-body">
+          {#if characterError && !characterCatalog}
+            <div class="error-box">{characterError}</div>
+          {:else if !characterCatalog}
+            <p class="hint">Loading character catalog…</p>
+          {:else if !characterResults.length}
+            <p class="hint">No characters match “{characterSearch}”.</p>
+          {:else}
+            <div class="icons-grid character-grid">
+              {#each visibleCharacterResults as item (('id' in item ? item.id : `u-${item.code}`))}
+                <button type="button" class="icon-card character-card" title={`${'id' in item ? item.id : item.name} · U+${item.code.toUpperCase()}`} onclick={() => insertCharacterItem(item)}>
+                  <span class="character-glyph">{item.char}</span>
+                  <span class="icon-name">{item.name}</span>
+                </button>
+              {/each}
+            </div>
+            {#if characterResults.length > visibleCharacterResults.length}
+              <button type="button" class="btn icons-more" onclick={() => (characterLimit += 120)}>Show more ({characterResults.length - visibleCharacterResults.length} remaining)</button>
+            {/if}
+          {/if}
+        </div>
+        <div class="modal-foot">
+          <span class="hint icons-foot-hint">OpenMono Nerd 1.002 · SIL OFL 1.1 + Nerd Fonts 3.5.1 icons · bundled for offline use</span>
+          <button type="button" class="btn primary" onclick={() => (characterOpen = false)}>Close</button>
         </div>
       </div>
     </div>
@@ -3313,7 +3570,14 @@
   .icon-card:hover .icon-name { color: var(--brand); }
   .icons-more { margin: 10px auto 0; display: flex; }
   .icons-foot-hint { margin-right: auto; align-self: center; }
-  .icons-foot-hint { margin-right: auto; align-self: center; }
+  .character-tabs { display: flex; gap: 6px; padding: 10px 16px 0; flex: 0 0 auto; }
+  .character-tabs .btn { padding: 4px 10px; font-size: 11px; }
+  .character-tabs .btn.active { color: var(--brand); border-color: var(--brand); background: color-mix(in srgb, var(--brand) 8%, #fff); }
+  .character-toolbar { padding-top: 8px; }
+  .character-toolbar .select { height: 30px; padding: 0 8px; border: 1px solid #cbd5e1; border-radius: 6px; font-size: 12px; background: #fff; color: #0f172a; max-width: 220px; }
+  .character-grid { grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); }
+  .character-glyph { display: flex; align-items: center; justify-content: center; width: 34px; height: 34px; font-family: "OpenMono Nerd", ui-monospace, monospace; font-size: 26px; line-height: 1; color: #0f172a; font-variant-ligatures: none; }
+  .character-card .icon-name { white-space: normal; text-align: center; line-height: 1.2; max-height: 2.4em; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
   .settings-modal { width: min(680px, calc(100vw - 32px)); }
   .barcode-settings-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
   .barcode-settings-actions .hint { margin-left: auto; }

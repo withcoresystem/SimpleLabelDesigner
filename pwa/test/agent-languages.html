@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>SLD agent 1.4.0 print language test</title>
+  <style>
+    body { font: 14px/1.5 monospace; padding: 20px; background: #f8fafc; color: #0f172a; }
+    pre { background: #fff; border: 1px solid #dbe3ec; border-radius: 8px; padding: 14px; white-space: pre-wrap; }
+    .ok { color: #047857; } .err { color: #b42318; }
+  </style>
+</head>
+<body>
+  <h1>SLD agent 1.4.0 print language test</h1>
+  <pre id="out">running…</pre>
+  <script>
+    const out = document.getElementById("out");
+    const base = "http://127.0.0.1:17890";
+    const params = new URLSearchParams(location.search);
+    const code = params.get("code") || "123456";
+    function log(line, cls = "") { const span = document.createElement("span"); span.className = cls; span.textContent = line + "\n"; out.append(span); }
+    async function json(url, options = {}) {
+      const response = await fetch(url, options);
+      const text = await response.text();
+      let data = null;
+      try { data = JSON.parse(text); } catch { data = { raw: text }; }
+      if (!response.ok || (data && data.ok === false)) throw new Error(`${url} -> HTTP ${response.status}: ${text}`);
+      return data;
+    }
+    (async () => {
+      out.textContent = "";
+      try {
+        const health = await json(`${base}/v1/health`);
+        log(`HEALTH OK platform=${health.platform} version=${health.version}`, "ok");
+        if (health.version !== "1.4.0") throw new Error(`agent version ${health.version} != 1.4.0`);
+
+        const paired = await json(`${base}/v1/pair`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ code }),
+        });
+        const token = paired.token;
+        const auth = { Authorization: `Bearer ${token}`, "Content-Type": "application/json" };
+        log("PAIR OK", "ok");
+
+        const template = {
+          schemaVersion: 3,
+          id: "tpl_agent_languages",
+          name: "Agent Language Matrix",
+          version: 1,
+          size: { widthMm: 100, heightMm: 60 },
+          dpi: 203,
+          layout: { media: "label", orientation: "landscape", mediaWidthMm: 100, mediaHeightMm: 60 },
+          elements: [
+            { id: "title", type: "text", name: "Title", x: 4, y: 4, w: 92, h: 12, rotation: 0, z: 1, text: "SLD 1.4.0", style: { fontFamily: "Noto Sans", fontSizePt: 22, bold: true, color: "#111827" } },
+            { id: "rule", type: "rect", name: "Rule", x: 4, y: 20, w: 92, h: 0.5, rotation: 0, z: 2, style: { fill: "#111827", stroke: "#111827", strokeWidthMm: 0.3 } },
+            { id: "bc", type: "barcode", name: "Code 128", x: 4, y: 26, w: 60, h: 24, rotation: 0, z: 3, style: { color: "#111827" }, barcode: { symbology: "code128", data: "SLD-140-TEST", showText: true, quietZoneMm: 0 } },
+            { id: "note", type: "text", name: "Note", x: 4, y: 52, w: 92, h: 6, rotation: 0, z: 4, text: "PRINT TEST 100x60mm 203dpi", style: { fontFamily: "Noto Sans", fontSizePt: 9, color: "#111827" } },
+          ],
+        };
+        const data = { asset_tag: "FA-2026-0001" };
+        const variants = ["zpl", "zpl-raster", "tspl", "tspl-raster", "sbpl", "dpl", "ipl"];
+        for (const variant of variants) {
+          const printerId = `agent-lang-${variant}`;
+          const mode = variant.endsWith("-raster") || ["sbpl", "dpl", "ipl"].includes(variant) ? "raster" : "native";
+          await json(`${base}/v1/printers`, {
+            method: "POST",
+            headers: auth,
+            body: JSON.stringify({
+              id: printerId,
+              name: `Agent language test ${variant}`,
+              protocol: "file",
+              language: variant,
+              mode,
+              address: "",
+              dpi: 203,
+              widthMm: 100,
+              heightMm: 60,
+              darkness: 10,
+              speed: 4,
+              mediaSensor: "gap",
+              gapMm: 2,
+            }),
+          });
+          const result = await json(`${base}/v1/print`, {
+            method: "POST",
+            headers: auth,
+            body: JSON.stringify({ printer: printerId, template, data, index: 0, copies: 1 }),
+          });
+          if (!(Number(result.bytes) > 0) || !result.jobId) throw new Error(`${variant} print returned invalid result: ${JSON.stringify(result)}`);
+          log(`AGENT PRINT ${variant.toUpperCase()} OK ${result.bytes} bytes job=${result.jobId} path=${result.path}`, "ok");
+          await json(`${base}/v1/printers/delete`, {
+            method: "POST",
+            headers: auth,
+            body: JSON.stringify({ id: printerId }),
+          });
+        }
+        log(`AGENT LANGUAGES OK platform=${health.platform} version=${health.version}`, "ok");
+        document.body.dataset.state = "done";
+        document.title = "DONE";
+      } catch (error) {
+        log(`ERROR ${error.stack || error.message}`, "err");
+        document.body.dataset.state = "error";
+        document.title = "ERROR";
+      }
+    })();
+  </script>
+</body>
+</html>

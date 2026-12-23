@@ -20,6 +20,8 @@ interface FontEntry {
   style: string
   file: string
   cjk?: boolean
+  lazy?: boolean
+  browserFile?: string
 }
 
 const FONT_ALIASES: Record<string, string[]> = {
@@ -99,11 +101,46 @@ async function loadFontManifest(): Promise<FontManifest> {
   return fontManifest
 }
 
+function documentFontFamilies(doc: TemplateDoc | EditorDoc): Set<string> {
+  const families = new Set<string>()
+  const add = (value: unknown) => {
+    if (typeof value === 'string' && value.trim()) families.add(value.trim().toLowerCase())
+  }
+  const scanElements = (elements: unknown) => {
+    if (!Array.isArray(elements)) return
+    for (const raw of elements) {
+      const element = raw as {
+        style?: { fontFamily?: unknown }
+        runs?: Array<{ fontFamily?: unknown }>
+        table?: { rows?: Array<{ cells?: Array<{ fontFamily?: unknown; runs?: Array<{ fontFamily?: unknown }> }> }> }
+      }
+      add(element?.style?.fontFamily)
+      for (const run of element?.runs || []) add(run?.fontFamily)
+      for (const row of element?.table?.rows || []) {
+        for (const cell of row?.cells || []) {
+          add(cell?.fontFamily)
+          for (const run of cell?.runs || []) add(run?.fontFamily)
+        }
+      }
+    }
+  }
+  const pages = (doc as TemplateDoc).pages
+  if (Array.isArray(pages)) {
+    for (const page of pages) scanElements((page as { elements?: unknown }).elements)
+  } else {
+    scanElements((doc as EditorDoc).elements)
+  }
+  return families
+}
+
 async function ensureFonts(doc: TemplateDoc | EditorDoc): Promise<void> {
   const wasm = await ensureCore()
   const manifest = await loadFontManifest()
   const wantCJK = hasCJK(doc)
-  const entries = manifest.fonts.filter((entry) => !entry.cjk || wantCJK)
+  const usedFamilies = documentFontFamilies(doc)
+  const entries = manifest.fonts.filter((entry) =>
+    (!entry.cjk || wantCJK) && (!entry.lazy || usedFamilies.has(entry.family.toLowerCase())))
+
   await Promise.all(
     entries.map(async (entry) => {
       const key = `${entry.family}|${entry.style}`

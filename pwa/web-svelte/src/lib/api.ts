@@ -63,7 +63,7 @@ export const api = {
   },
 
   async listFonts(): Promise<{ items: string[]; custom?: { name: string; url: string }[] }> {
-    return { items: ['Noto Sans', 'Liberation Sans', 'Arial'], custom: [] }
+    return { items: ['Noto Sans', 'Liberation Sans', 'Arial', 'OpenMono Nerd'], custom: [] }
   },
 
   async uploadFont(file: File): Promise<{ name: string }> {

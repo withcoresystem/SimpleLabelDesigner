@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>SLD PWA 1.4.0 Character, Access data and Agent status test</title>
+  <style>
+    body { font: 14px/1.5 monospace; padding: 20px; background: #f8fafc; color: #0f172a; }
+    pre { background: #fff; border: 1px solid #dbe3ec; border-radius: 8px; padding: 14px; white-space: pre-wrap; }
+    iframe { width: 1400px; height: 900px; border: 1px solid #94a3b8; border-radius: 8px; }
+    .ok { color: #047857; } .err { color: #b42318; }
+  </style>
+</head>
+<body>
+  <h1>SLD PWA 1.4.0 Character, Access data and Agent status test</h1>
+  <pre id="out">running…</pre>
+  <iframe id="app" src="/" title="SLD Editor"></iframe>
+  <script>
+    const out = document.getElementById("out");
+    const frame = document.getElementById("app");
+    function log(line, cls = "") { const span = document.createElement("span"); span.className = cls; span.textContent = line + "\n"; out.append(span); }
+    const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+    async function waitFor(fn, timeout = 30000) {
+      const started = Date.now();
+      while (Date.now() - started < timeout) { try { const value = fn(); if (value) return value; } catch {} await sleep(100); }
+      throw new Error("timeout waiting for condition");
+    }
+    const action = (doc, text) => [...doc.querySelectorAll(".app-actions button")].find((item) => item.textContent.trim() === text);
+    const modal = (doc, title) => [...doc.querySelectorAll(".modal")].find((item) => item.querySelector("h2")?.textContent.trim() === title);
+    const layerByName = (doc, name) => [...doc.querySelectorAll(".layer-row .layer-main")].find((item) => item.textContent.includes(name));
+    function jsonResponse(data, status = 200) {
+      return new Response(JSON.stringify(data), { status, headers: { "Content-Type": "application/json" } });
+    }
+    async function importFixture(doc, win, path, fileName, expectStatus) {
+      const bytes = await (await win.fetch(path)).arrayBuffer();
+      const file = new File([bytes], fileName, { type: "application/octet-stream" });
+      const input = doc.querySelector('input[type="file"][accept*=".mdb"]');
+      if (!input) throw new Error("data file input not found");
+      const transfer = new win.DataTransfer();
+      transfer.items.add(file);
+      input.files = transfer.files;
+      input.dispatchEvent(new win.Event("change", { bubbles: true }));
+      const started = Date.now();
+      while (Date.now() - started < 30000) {
+        const current = doc.querySelector(".editor-statusbar .status-app")?.textContent || "";
+        if (current.includes(expectStatus)) return;
+        if (current.includes("Import failed")) throw new Error(`import failed: ${current}`);
+        await sleep(100);
+      }
+      throw new Error(`import timeout: ${doc.querySelector(".editor-statusbar .status-app")?.textContent || "(no status)"}`);
+    }
+    frame.addEventListener("load", async () => {
+      const doc = frame.contentDocument;
+      const win = frame.contentWindow;
+      try {
+        await waitFor(() => doc.querySelector(".app-toolbar") && doc.querySelector("canvas"), 15000);
+        await waitFor(() => (doc.querySelector(".editor-statusbar .status-app")?.textContent || "").includes("Storage ready"), 15000);
+        log("EDITOR READY", "ok");
+
+        // Version
+        doc.querySelector('.app-utility button[title="About"]').click();
+        const about = await waitFor(() => modal(doc, "Simple Label Designer — Web Edition"), 5000);
+        if (!about.textContent.includes("Version 1.4.0")) throw new Error("about version is not 1.4.0");
+        [...about.querySelectorAll(".modal-foot .btn")].find((item) => item.textContent.trim() === "Close").click();
+        await waitFor(() => !modal(doc, "Simple Label Designer — Web Edition"), 5000);
+        log("VERSION 1.4.0 OK", "ok");
+
+        // Character dialog: OpenMono Nerd characters + icons
+        action(doc, "Character").click();
+        const character = await waitFor(() => modal(doc, "Character"), 5000);
+        await waitFor(() => character.querySelectorAll(".character-card").length > 0, 20000);
+        const summary = character.querySelector(".icons-summary").textContent;
+        if (!summary.includes("3807 characters")) throw new Error(`unexpected character summary: ${summary}`);
+        [...character.querySelectorAll(".character-tabs button")].find((item) => item.textContent.trim() === "Nerd Icons").click();
+        await sleep(300);
+        if (!character.querySelector(".icons-summary").textContent.includes("10995 icons")) throw new Error("Nerd icon count mismatch");
+        const search = character.querySelector('input[type="search"]');
+        search.value = "heart"; search.dispatchEvent(new Event("input", { bubbles: true }));
+        await sleep(300);
+        const heart = [...character.querySelectorAll(".character-card")].find((item) => item.title.startsWith("md-heart"));
+        if (!heart) throw new Error("md-heart icon not found");
+        heart.click();
+        await waitFor(() => !modal(doc, "Character"), 5000);
+        await waitFor(() => layerByName(doc, "Character md-heart"), 5000);
+        await waitFor(() => win.document.fonts.check('24px "OpenMono Nerd"'), 15000);
+        log("CHARACTER DIALOG + INSERT + CANVAS FONT OK", "ok");
+
+        // Preview/export through Go WASM must register the lazy OpenMono Nerd TTF.
+        action(doc, "Preview").click();
+        const preview = await waitFor(() => modal(doc, "Preview"), 10000);
+        await waitFor(() => preview.querySelector("img")?.naturalWidth > 0 && !preview.querySelector(".preview-updating"), 30000);
+        if (preview.querySelector(".error-box")) throw new Error(`preview failed: ${preview.querySelector(".error-box").textContent}`);
+        log(`OPENMONO NERD PREVIEW OK ${preview.querySelector("img").naturalWidth}x${preview.querySelector("img").naturalHeight}`, "ok");
+        [...preview.querySelectorAll(".modal-foot .btn")].find((item) => item.textContent.trim() === "Close").click();
+        await waitFor(() => !modal(doc, "Preview"), 5000);
+
+        // Access .mdb and .accdb static data import
+        action(doc, "Data").click();
+        const data = await waitFor(() => modal(doc, "Data"), 5000);
+        await importFixture(doc, win, "/test/fixtures/access/sample.mdb", "sample.mdb", "Imported 1 record(s) from sample.mdb");
+        if (!data.querySelector(".data-record-preview")?.textContent.includes("some data")) throw new Error("MDB record not shown in preview");
+        log("MDB IMPORT OK", "ok");
+        await importFixture(doc, win, "/test/fixtures/access/sample.accdb", "sample.accdb", "Imported 65 record(s) from sample.accdb");
+        if (!data.textContent.includes("Access source")) throw new Error("Access source label missing");
+        if (!data.textContent.includes("Asset Items")) throw new Error("Access table name missing");
+        if (!data.querySelector(".data-record-preview")?.textContent.includes("1997-09-02")) throw new Error("Access date not normalized to YYYY-MM-DD");
+        log("ACCDB IMPORT + DATE NORMALIZATION OK", "ok");
+        [...data.querySelectorAll(".modal-head .icon-btn")].find((item) => item.textContent.trim() === "×").click();
+        await waitFor(() => !modal(doc, "Data"), 5000);
+
+        // Agent status bar must not stay "Agent connected" after the agent goes away.
+        const originalFetch = win.fetch.bind(win);
+        let agentHealthy = true;
+        win.fetch = (input, init) => {
+          const url = typeof input === "string" ? input : input?.url || "";
+          if (url.startsWith("http://127.0.0.1:17890/v1/health")) {
+            return agentHealthy
+              ? Promise.resolve(jsonResponse({ ok: true, platform: "linux", service: "sld-agent", version: "1.4.0", pairRequired: true, auth: "bearer" }))
+              : Promise.reject(new TypeError("Failed to fetch"));
+          }
+          if (url.startsWith("http://127.0.0.1:17890/v1/printers")) {
+            return Promise.resolve(jsonResponse({ printers: [], defaultId: "" }));
+          }
+          return originalFetch(input, init);
+        };
+        win.localStorage.setItem("sld.agentToken", "test-token");
+        win.dispatchEvent(new win.Event("focus"));
+        const statusEl = () => doc.querySelector(".editor-statusbar .status-agent");
+        await waitFor(() => statusEl()?.textContent.includes("Agent connected") && statusEl()?.classList.contains("online"), 8000);
+        log("AGENT CONNECTED STATUS OK", "ok");
+        agentHealthy = false;
+        win.dispatchEvent(new win.Event("focus"));
+        await waitFor(() => statusEl()?.textContent.includes("Agent offline") && !statusEl()?.classList.contains("online"), 8000);
+        log("AGENT OFFLINE STATUS OK", "ok");
+        win.fetch = originalFetch;
+
+        document.body.dataset.state = "done";
+        document.title = "DONE";
+      } catch (error) {
+        log(`ERROR ${error.message}`, "err");
+        document.body.dataset.state = "error";
+        document.title = "ERROR";
+      }
+    });
+  </script>
+</body>
+</html>

@@ -195,7 +195,7 @@
   let dataLoading = $state(false)
   let dataError = $state('')
   let connectorsLoaded = $state(false)
-  let fonts = $state<string[]>(['Noto Sans', 'DejaVu Sans', 'Inter', 'Arial', 'Noto Sans KR'])
+  let fonts = $state<string[]>(['Noto Sans', 'DejaVu Sans', 'Inter', 'Arial', 'Noto Sans KR', 'OpenMono Nerd'])
   const baseFontSizes = [6, 7, 8, 9, 10, 11, 12, 14, 16, 18, 20, 24, 28, 32, 36, 48, 64, 72]
   function fontSizeChoices(current?: number): number[] {
     const value = current || 10
@@ -214,8 +214,9 @@
   let systemFontError = $state('')
   const systemFontLoaded = new Set<string>()
   const customFontFaces = new Map<string, FontFace>()
-  const BUNDLED_FONT_FAMILIES = new Set(['noto sans', 'liberation sans', 'arial'])
+  const BUNDLED_FONT_FAMILIES = new Set(['noto sans', 'liberation sans', 'arial', 'openmono nerd'])
   const addedSystemFamilies = new Set<string>()
+  let openMonoFacePromise: Promise<void> | null = null
   let systemFontCatalog: LocalFontData[] = []
   const supportsLocalFonts = typeof window !== 'undefined' && typeof (window as unknown as { queryLocalFonts?: unknown }).queryLocalFonts === 'function'
   let settingsOpen = $state(false)
@@ -1724,7 +1725,7 @@
       const manifestUrl = new URL('fonts/manifest.json', base).href
       const manifestResponse = await fetch(manifestUrl, { cache: 'no-cache' })
       if (!manifestResponse.ok) throw new Error(`fonts manifest HTTP ${manifestResponse.status}`)
-      const manifest = await manifestResponse.json() as { fonts?: Array<{ file?: string; cjk?: boolean }> }
+      const manifest = await manifestResponse.json() as { fonts?: Array<{ file?: string; cjk?: boolean; lazy?: boolean }> }
       const urls = [
         new URL('wasm/sld.wasm', base).href,
         new URL('wasm/wasm_exec.js', base).href,
@@ -1732,7 +1733,7 @@
         manifestUrl,
       ]
       for (const font of manifest.fonts || []) {
-        if (font.file && !font.cjk) urls.push(new URL(`fonts/${font.file}`, base).href)
+        if (font.file && !font.cjk && !font.lazy) urls.push(new URL(`fonts/${font.file}`, base).href)
       }
       for (let index = 0; index < urls.length; index += 1) {
         offlineMessage = `Caching offline file ${index + 1}/${urls.length}…`
@@ -1750,6 +1751,38 @@
     } finally {
       offlineBusy = false
     }
+  }
+
+  function editorUsesOpenMonoNerd(): boolean {
+    const matches = (value: unknown) => typeof value === 'string' && value.trim().toLowerCase() === 'openmono nerd'
+    for (const element of doc.elements) {
+      if (matches(element.style?.fontFamily)) return true
+      for (const run of element.runs || []) if (matches(run.fontFamily)) return true
+      for (const row of element.table?.rows || []) {
+        for (const cell of row.cells || []) {
+          if (matches(cell.fontFamily)) return true
+          for (const run of cell.runs || []) if (matches(run.fontFamily)) return true
+        }
+      }
+    }
+    return false
+  }
+
+  async function ensureOpenMonoFace(): Promise<void> {
+    if (typeof document === 'undefined' || !document.fonts) return
+    if (!openMonoFacePromise) {
+      openMonoFacePromise = Promise.all([
+        document.fonts.load('16px "OpenMono Nerd"'),
+        document.fonts.load('bold 16px "OpenMono Nerd"'),
+        document.fonts.load('italic 16px "OpenMono Nerd"'),
+        document.fonts.load('bold italic 16px "OpenMono Nerd"'),
+      ]).then(() => {
+        fontVersion += 1
+      }).catch(() => {
+        openMonoFacePromise = null
+      })
+    }
+    await openMonoFacePromise
   }
 
   async function loadFonts() {
@@ -2589,6 +2622,35 @@
     commit(next)
   }
 
+  function insertCharacter(char: string, name?: string, family = 'OpenMono Nerd') {
+    const next = cloneDoc()
+    const z = Math.max(0, ...next.elements.map((e) => e.z || 0)) + 1
+    const id = `el_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`
+    const fontSizePt = Math.round(Math.min(36, Math.max(12, Math.min(labelW, labelH) * 0.3)) * 2) / 2
+    const glyphH = fontSizePt * 0.3528
+    const w = Math.round(Math.max(8, glyphH * 1.8) * 10) / 10
+    const h = Math.round(Math.max(6, glyphH * 1.4) * 10) / 10
+    const element: TemplateElement = {
+      id,
+      type: 'text',
+      name: `Character ${name || char}`,
+      x: round((labelW - w) / 2),
+      y: round((labelH - h) / 2),
+      w,
+      h,
+      rotation: 0,
+      z,
+      style: { fontFamily: family, fontSizePt, color: '#111827', align: 'center', verticalAlign: 'middle' },
+      text: char,
+    }
+    next.elements.push(element)
+    selectedId = id
+    selectedIds = [id]
+    selectedGroupId = ''
+    commit(next)
+    if (family.toLowerCase() === 'openmono nerd') void ensureOpenMonoFace()
+  }
+
   async function onImageFile(event: Event) {
     const input = event.currentTarget as HTMLInputElement
     const file = input.files?.[0]
@@ -2781,6 +2843,7 @@
       openDataPanel,
       openPreview,
       insertSvgIcon,
+      insertCharacter,
       resetFonts: resetCustomFontState,
       forgetOfflinePack,
     })
@@ -3016,6 +3079,10 @@
       hasSelection: selectionElements.length > 0,
       canPaste: Boolean(clipboard?.elements.length),
     })
+  })
+
+  $effect(() => {
+    if (editorUsesOpenMonoNerd()) void ensureOpenMonoFace()
   })
 
   $effect(() => {
@@ -4031,14 +4098,14 @@
               <li>Double-click a text or barcode layer to focus its inspector field. Double-click rich text or a table to open its editor.</li>
               <li>Rich text keeps formatting per run: bold, italic, underline, colour, size, sub/sup, highlight and alignment.</li>
               <li>Barcode text size/offset and show-human-readable are in the barcode inspector. Choose which barcode formats appear in the Symbology menu under <strong>Settings → Barcode symbologies</strong>; hidden formats stay intact in existing templates.</li>
-              <li>Use the toolbar <strong>SVG Icons</strong> button to insert a Tabler icon (outline or filled) as an SVG image element.</li>
+              <li>Use the toolbar <strong>SVG Icons</strong> button to insert a Tabler icon (outline or filled) as an SVG image element, or <strong>Character</strong> to insert an OpenMono Nerd character or icon as a text element.</li>
               <li>Select several objects, then use Group in the Layers header or contextual toolbar. Double-click a group name or use the edit icon to rename it. The eye and lock icons control visibility and editing.</li>
               <li>Rename an individual object with the Name field in Properties. Layers can be hidden or locked from the Layers list.</li>
             </ul>
           </section>
           <section class="help-section">
             <div class="section-title">Static data & binding</div>
-            <p><strong>Static data is the main web workflow</strong>: JSON, CSV, TSV and Excel work offline in this browser, without the agent. Dynamic SQLite/SQL Server is optional and only needed for live queries.</p>
+            <p><strong>Static data is the main web workflow</strong>: JSON, CSV, TSV, Excel and Microsoft Access (<span class="mono">.mdb</span> / <span class="mono">.accdb</span>, one table or all tables) work offline in this browser, without the agent. Dynamic SQLite/SQL Server is optional and only needed for live queries.</p>
             <ol>
               <li><strong>Import data:</strong> toolbar <strong>Data</strong> → <strong>Import JSON / CSV / Excel</strong>. Excel workbooks with several worksheets show a <strong>Worksheet</strong> picker; choose one sheet or <strong>All worksheets</strong>.</li>
               <li><strong>Check the records:</strong> use <strong>Preview record</strong> and the data chips below it. The status-bar record arrows do the same thing directly on the canvas.</li>
@@ -4094,6 +4161,15 @@
             <p>Click <strong>SVG Icons</strong> on the toolbar to search bundled <strong>Tabler Icons 3.60.0</strong> (outline and filled; thousands of icons, search by name/tag/category; offline catalog under <span class="mono">/tabler-icons/catalog.json</span>). Clicking an icon inserts it as an SVG image element on the active page at the centre of the label; move/resize it like any image. The template keeps the original SVG; older agents receive a PNG rasterized copy for compatibility.</p>
           </section>
           <section class="help-section">
+            <div class="section-title">Character (OpenMono Nerd)</div>
+            <p>Click <strong>Character</strong> on the toolbar to browse bundled <strong>OpenMono Nerd 1.002</strong> (SIL OFL 1.1; includes the OpenMono monospace family plus 10,995 Nerd Fonts 3.5.1 icons with their third-party licenses). OpenMono Nerd covers Latin, Vietnamese, Greek, Cyrillic, box drawing, Braille, arrows and many symbols; CJK text still uses the Noto Sans KR fallback.</p>
+            <ul>
+              <li><strong>Characters</strong> tab: search or filter by Unicode block and click a glyph to insert it as a text element using the <span class="mono">OpenMono Nerd</span> font. <strong>Nerd Icons</strong> tab: filter by icon set (Material Design Icons, Font Awesome, Codicons, Octicons, Weather Icons, Powerline, etc.) and search by name.</li>
+              <li>The font is also available in the Text/Rich text/Table font family menus. It loads lazily (WOFF2 on canvas, TTF for Preview/Export and agent font sync), so the base offline pack stays small.</li>
+              <li>Native ZPL/TSPL text uses the printer's built-in font, so text using OpenMono Nerd or a custom font is rasterized for agent print to keep the preview/print output identical.</li>
+            </ul>
+          </section>
+          <section class="help-section">
             <div class="section-title">Multi-page templates</div>
             <p>Enable <strong>Settings → Advanced → Multi-page templates</strong> (off by default; saved as <span class="mono">sld.multiPage</span>). Turning it off keeps existing pages and hides page add/delete controls until re-enabled.</p>
             <ul>
@@ -4109,22 +4185,22 @@
             <ul>
               <li>Set label size, orientation and DPI in the Label panel. DPI accepts 203, 300, 600 or a custom value for other printers.</li>
               <li>Open in the toolbar is the template manager: create a blank label, import .sld, open, duplicate, export or delete saved templates.</li>
-              <li>Fonts can be uploaded as TTF/OTF (stored in this browser) or loaded from this computer with Load system fonts (Chromium). Uploaded fonts are used on canvas, Preview, PDF/SVG and browser print, and are synced to the local agent before agent print jobs.</li>
+              <li>Fonts can be uploaded as TTF/OTF (stored in this browser), loaded from this computer with Load system fonts (Chromium), or picked from the bundled <strong>OpenMono Nerd</strong> family. Fonts are used on canvas, Preview, PDF/SVG and browser print; custom and bundled fonts used by the template are synced to the local agent before agent print jobs.</li>
               <li>The web app designs label pages (one page by default; enable <strong>Multi-page templates</strong> in Settings for more). Sheet imposition, gaps, margins and printer calibration belong to the agent/printer profile, so templates stay portable to other printing software.</li>
-              <li>Agent &amp; printer → Printer settings stores label-printer profiles: paper size, resolution, ZPL/TSPL/raster mode, TCP/spooler/USB connection, darkness, speed, offsets and media sensor. Browser print has a separate page setup for paper size, orientation, DPI and margins; it does not use printer darkness, speed, offset or gap.</li>
-              <li>The agent is optional and on demand: start it while printing, then close it. There is no service or auto-start. The Agent dialog links to the package for your OS on GitHub Releases; on Windows, use a Windows printer queue for USB/shared printers or TCP 9100 for network printers.</li>
-              <li>Static data is the primary web workflow: import JSON, CSV, TSV or Excel; it is stored locally in the browser. Dynamic SQLite/SQL Server is optional and requires the local agent plus pairing.</li>
+              <li>Agent &amp; printer → Printer settings stores label-printer profiles: paper size, resolution, language/mode, TCP/spooler/USB connection, darkness, speed, offsets and media sensor. Languages: ZPL and TSPL native or raster; SATO SBPL, Datamax DPL and Intermec IPL raster (exact preview). Browser print has a separate page setup for paper size, orientation, DPI and margins; it does not use printer darkness, speed, offset or gap.</li>
+              <li>The agent is optional and on demand: start it while printing, then close it. There is no service or auto-start. The Agent dialog links to the package for your OS on GitHub Releases; on Windows, use a Windows printer queue for USB/shared printers or TCP 9100 for network printers. The status bar shows <strong>Agent offline</strong> when a paired agent is closed and updates automatically.</li>
+              <li>Static data is the primary web workflow: import JSON, CSV, TSV, Excel or Access (<span class="mono">.mdb</span>/<span class="mono">.accdb</span>, optional password); it is stored locally in the browser. Access tables use the same source selector as Excel worksheets. Dynamic SQLite/SQL Server is optional and requires the local agent plus pairing.</li>
               <li>Use <span class="mono">{'{'}{'{'}field{'}'}{'}'}</span> in text, barcode or table cells; bind fields from the Data panel.</li>
               <li>Use <span class="mono">{'{'}{'{'}serial{'}'}{'}'}</span>, <span class="mono">{'{'}{'{'}code{'}'}{'}'}</span> and <span class="mono">{'{'}{'{'}date{'}'}{'}'}</span>; see <strong>Serial numbering &amp; Code generator</strong> above for setup and examples.</li>
               <li>PDF and SVG keep text, shapes, barcodes and tables as vector output. Embedded images remain raster at their source resolution.</li>
               <li>Preview in the toolbar renders the current record with its data. Use the arrows (or ←/→) to step records; multi-page templates show a Page selector. Export/Print walk through records/pages in the chosen order and scope.</li>
               <li>Export supports Records (Current/All) and Format (PDF/PNG/SVG/JPEG), plus Pages and Page order for multi-page templates. Print supports the same page scope/order and shows warnings for overrides, differing page settings and printer-profile mismatches; browser print is blocked for mixed page sizes (use PDF export or agent print).</li>
-              <li>Browser print opens the normal browser print dialog; printing to a dedicated label printer through the agent is optional. Agent print supports native/raster commands and falls back to raster for symbologies not native to the printer language.</li>
+              <li>Browser print opens the normal browser print dialog; printing to a dedicated label printer through the agent is optional. Agent print supports ZPL/TSPL native and raster, plus full-page raster for SBPL/DPL/IPL. Unsupported native elements and symbologies fall back to raster so output matches Preview.</li>
             </ul>
           </section>
           <section class="help-section">
             <div class="section-title">Offline</div>
-            <p>Download the renderer and Latin fonts once so Preview, Export and browser print keep working without a network connection. CJK fonts stay on demand.</p>
+            <p>Download the renderer and Latin fonts once so Preview, Export and browser print keep working without a network connection. CJK and lazy OpenMono Nerd fonts stay on demand (cached when you use them).</p>
             <div class="row">
               <button class="btn" onclick={downloadOfflineRenderer} disabled={offlineBusy || !supportsOfflineCache}>
                 {offlineBusy ? 'Downloading…' : offlineReady ? 'Refresh offline pack' : 'Download offline pack'}

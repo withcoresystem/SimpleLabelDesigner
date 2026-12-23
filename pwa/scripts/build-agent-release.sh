@@ -9,7 +9,7 @@
 set -euo pipefail
 
 origin="${1:-}"
-version="${2:-1.3.0}"
+version="${2:-1.4.0}"
 if [ -z "$origin" ]; then
   echo "usage: $0 <pwa-origin[,more-origins]> [version]" >&2
   exit 1

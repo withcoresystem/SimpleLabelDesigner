@@ -36,6 +36,13 @@ font. Exact versions are in `frontend/package-lock.json`.
   License: `LICENSES/Noto-OFL.txt` and `pkg/render/assets/fonts/OFL.txt`.
 - Inter — SIL Open Font License 1.1.
   License: `LICENSES/Inter-OFL.txt`.
+- OpenMono / OpenMono Nerd 1.002 — SIL Open Font License 1.1 (OpenMono base and
+  Nerd Fonts 3.5.1 icon additions). The PWA bundles selected TTF/WOFF2 styles;
+  OFL text, `NERD-FONTS.md` and per-icon-set licenses are under
+  `pwa/web/licenses/openmono-nerd/`.
+- Microsoft Access static data import in the PWA uses `mdb-reader` 4.0.0 (MIT)
+  with its browser dependencies (`buffer`, `process`, `browserify-aes`,
+  `create-hash`, `fast-xml-parser`, `pako`); see their package licenses.
 
 ## AppImage / Linux
 
