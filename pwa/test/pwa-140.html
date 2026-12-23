@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="utf-8" />
-  <title>SLD PWA 1.4.0 Character, Access data and Agent status test</title>
+  <title>SLD PWA 1.4.1 Character, Access data and Agent status test</title>
   <style>
     body { font: 14px/1.5 monospace; padding: 20px; background: #f8fafc; color: #0f172a; }
     pre { background: #fff; border: 1px solid #dbe3ec; border-radius: 8px; padding: 14px; white-space: pre-wrap; }
@@ -11,7 +11,7 @@
   </style>
 </head>
 <body>
-  <h1>SLD PWA 1.4.0 Character, Access data and Agent status test</h1>
+  <h1>SLD PWA 1.4.1 Character, Access data and Agent status test</h1>
   <pre id="out">running…</pre>
   <iframe id="app" src="/" title="SLD Editor"></iframe>
   <script>
@@ -59,10 +59,10 @@
         // Version
         doc.querySelector('.app-utility button[title="About"]').click();
         const about = await waitFor(() => modal(doc, "Simple Label Designer — Web Edition"), 5000);
-        if (!about.textContent.includes("Version 1.4.0")) throw new Error("about version is not 1.4.0");
+        if (!about.textContent.includes("Version 1.4.1")) throw new Error("about version is not 1.4.1");
         [...about.querySelectorAll(".modal-foot .btn")].find((item) => item.textContent.trim() === "Close").click();
         await waitFor(() => !modal(doc, "Simple Label Designer — Web Edition"), 5000);
-        log("VERSION 1.4.0 OK", "ok");
+        log("VERSION 1.4.1 OK", "ok");
 
         // Character dialog: OpenMono Nerd characters + icons
         action(doc, "Character").click();
@@ -110,11 +110,17 @@
         // Agent status bar must not stay "Agent connected" after the agent goes away.
         const originalFetch = win.fetch.bind(win);
         let agentHealthy = true;
+        let agentBlocked = false;
         win.fetch = (input, init) => {
           const url = typeof input === "string" ? input : input?.url || "";
           if (url.startsWith("http://127.0.0.1:17890/v1/health")) {
+            if (agentBlocked) {
+              return init?.mode === "no-cors"
+                ? Promise.resolve(new Response(null, { status: 200 }))
+                : Promise.reject(new TypeError("Failed to fetch"));
+            }
             return agentHealthy
-              ? Promise.resolve(jsonResponse({ ok: true, platform: "linux", service: "sld-agent", version: "1.4.0", pairRequired: true, auth: "bearer" }))
+              ? Promise.resolve(jsonResponse({ ok: true, platform: "linux", service: "sld-agent", version: "1.4.1", pairRequired: true, auth: "bearer" }))
               : Promise.reject(new TypeError("Failed to fetch"));
           }
           if (url.startsWith("http://127.0.0.1:17890/v1/printers")) {
@@ -131,6 +137,13 @@
         win.dispatchEvent(new win.Event("focus"));
         await waitFor(() => statusEl()?.textContent.includes("Agent offline") && !statusEl()?.classList.contains("online"), 8000);
         log("AGENT OFFLINE STATUS OK", "ok");
+        agentBlocked = true;
+        win.dispatchEvent(new win.Event("focus"));
+        await waitFor(() => statusEl()?.textContent.includes("Agent origin blocked"), 8000);
+        doc.querySelector('.app-utility button[title="Agent"]').click();
+        const agentModal = await waitFor(() => modal(doc, "Agent & printer"), 5000);
+        await waitFor(() => agentModal.textContent.includes("-allowed-origins"), 8000);
+        log("AGENT ORIGIN BLOCKED DIAGNOSTIC OK", "ok");
         win.fetch = originalFetch;
 
         document.body.dataset.state = "done";

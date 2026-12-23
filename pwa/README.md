@@ -194,6 +194,7 @@ Line 2 (object selected):
 - Dialog behavior (1.3.0): tất cả dialog trong PWA (App dialogs, Konva editor Setup/Preview/Help/Validation/Export/Data, Rich text và Table dialog) đóng khi click ra ngoài vùng dialog (backdrop) hoặc nhấn **Esc**, kể cả khi focus đang ở trong ô nhập liệu; click bên trong dialog không làm đóng.
 - Barcode visibility (1.3.0, Settings → **Barcode symbologies**, tương tự Desktop): mặc định chỉ bật 9 chuẩn **common** (Code 128/39, EAN-13/8, UPC-A/E, GS1-128, QR, Data Matrix); các chuẩn ít dùng (DataBar mở rộng, GS1 DataMatrix/QR, Postal, Matrix 2 of 5, Micro QR/rMQR, MaxiCode, MicroPDF417…) bật bằng checkbox hoặc **Enable all**, ẩn nhanh bằng **Common only**; lưu `localStorage` `sld.enabledBarcodes`, phải giữ ít nhất 1 chuẩn. Template đang dùng chuẩn bị ẩn vẫn hiển thị và giữ option hiện tại trong inspector. Help modal đã cập nhật đầy đủ Settings, barcode SATO, SVG Icons, multi-page, dialog và export/print.
 - Barcode standards (1.3.0, tham chiếu **SATO CL4NX/CL6NX — Usable Barcodes**): bổ sung đủ nhóm 1D/2D SATO liệt kê: **Industrial 2 of 5, Matrix 2 of 5, MSI, POSTNET, UPC/EAN Add-on, Bookland/ISBN, USPS Intelligent Mail (IMb), GS1 DataBar Truncated/Stacked/Stacked Omnidirectional/Expanded/Expanded Stacked, Micro QR, MicroPDF417, MaxiCode, GS1 Data Matrix, GS1 QR, rMQR** (các mã cũ UPC-A/E, JAN/EAN-13/8, Code 39/93/128, GS1-128, Codabar, ITF/ITF-14, GS1 DataBar Omnidirectional/Limited, QR, Data Matrix ECC200, PDF417, Aztec vẫn giữ nguyên). Canvas preview dùng BWIPP (`bwip-js`), còn WASM/Preview/PDF/SVG/browser print/agent dùng Go renderer chung (`DataMagik-ZPL-To-Image/barcode` + `shogo82148/qrcode` cho Micro QR/rMQR + encoder nội bộ cho Matrix 2 of 5/EAN add-on/Bookland). Composite Symbols (CC-A/B/C) là nhóm riêng trong manual SATO, chưa bổ sung ở bước này.
+- Hotfix 1.4.1 (CORS khi test preview/LAN): agent tự cho phép origin loopback, IP private/LAN (`10/8`, `172.16/12`, `192.168/16`, IPv6 private) và hostname `*.local` bên cạnh origin production đã bake; `start-agent.sh`/`start-agent.cmd` chuyển tiếp tham số (`"$@"` / `%*`) để truyền `-allowed-origins`; access log có HTTP status (`GET /v1/health 403 0s`). PWA phân biệt agent chưa chạy với agent chạy nhưng bị CORS chặn bằng probe `no-cors`, hiển thị **Agent origin blocked** và gợi ý chạy lại agent với `-allowed-origins <origin>`. Test preview `.160` / LAN IP hoạt động lại bình thường. Build agent mặc định `1.4.1`, tag `pwa-v1.4.1`.
 - Agent status (1.4.0): status bar suy ra từ `agentOnline` + `agentPaired` (`Agent connected` / `Agent found` / `Agent offline` / `Agent not configured`) và poll health mỗi 5 giây khi tab hiển thị + khi focus/visibilitychange (timeout 2.5 giây), nên đóng cửa sổ agent sẽ báo **Agent offline** thay vì đứng ở **Agent connected**.
 - Character dialog (1.4.0): nút **Character** cạnh SVG Icons mở dialog OpenMono Nerd 1.002 với 2 tab **Characters** (3.807 ký tự Unicode, lọc theo block, tìm theo tên/code) và **Nerd Icons** (10.995 icons từ Nerd Fonts 3.5.1, lọc theo bộ và tìm theo tên). Click glyph sẽ chèn text element dùng font `OpenMono Nerd` (WOFF2 lazy cho canvas, TTF lazy cho WASM; agent nhận font qua `/v1/fonts` trước khi in). OpenMono Nerd bao phủ Latin, tiếng Việt, Greek, Cyrillic, box drawing, Braille, arrows; CJK vẫn fallback Noto Sans KR. Native ZPL/TSPL fallback raster cho text dùng OpenMono Nerd/custom font để giữ đúng preview.
 - Static data Access (1.4.0): import `.mdb` / `.accdb` (Jet 3/4, ACE 14–17, có mật khẩu) bằng `mdb-reader` + `buffer` + `process` polyfill, chạy hoàn toàn offline trong browser; chọn table hoặc All tables giống worksheet Excel; chuẩn hoá Date → `YYYY-MM-DD`, BigInt → chuỗi, binary/OLE → `[binary N bytes]`; password hỏi lại khi sai/thiếu. Bundle lazy chunk riêng, không tăng đáng kể bundle chính.
@@ -223,9 +224,9 @@ Line 2 (object selected):
 - Printer settings (agent): danh sách profile + New printer; lưu display name, paper size, DPI preset/custom, language ZPL/TSPL native/raster, SBPL/DPL/IPL raster, connection TCP 9100 / Windows spooler / USB-parallel / file sink, darkness, speed, offset X/Y, media sensor, gap/mark; Save/Test/Reset/Set default/Delete.
 - Browser print có Page setup riêng: A4/A5/Letter/4×6/Custom, Portrait/Landscape, DPI preset/custom và margin T/R/B/L. Label được căn giữa vùng in; không dùng darkness/speed/offset/gap của agent profile.
 - Label profile dùng Agent print: full pkg/print áp dụng paper size, DPI, darkness, speed, offset, media sensor; hỗ trợ ZPL native, ZPL raster, TSPL native, TSPL raster, SBPL raster, DPL raster, IPL raster qua TCP/spooler/USB/file.
-- Profile lưu tại agent (`printers.json` cạnh token), tồn tại qua restart; agent v1.4.0. Generic/browser profile bị loại khỏi agent khi migrate. Windows mặc định chỉ seed Network TCP; New printer mặc định Windows printer queue.
+- Profile lưu tại agent (`printers.json` cạnh token), tồn tại qua restart; agent v1.4.1. Generic/browser profile bị loại khỏi agent khi migrate. Windows mặc định chỉ seed Network TCP; New printer mặc định Windows printer queue.
 - Trạng thái lưu/import/agent/export/print tiến độ (ví dụ `Preparing browser print 12/50…`, `Printing 4/50 via agent…`) nằm ở status bar; button bị disable trong lúc xử lý. Status bar không còn nút Preview (Preview đã có ở toolbar); trạng thái agent nằm góc phải, sau `Snap on`.
-- Custom font upload: TTF/OTF được lưu trong IndexedDB (`sld-pwa-fonts`), tự load lại sau reload, dùng cho canvas/WASM Preview/PDF/SVG/browser print; xoá font có confirm. Trước khi agent print, PWA sync các custom font đang dùng qua `POST /v1/fonts` (agent v1.2.1+, hiện tại 1.4.0); font bundled lazy (OpenMono Nerd) cũng được sync theo batch ≤8 font.
+- Custom font upload: TTF/OTF được lưu trong IndexedDB (`sld-pwa-fonts`), tự load lại sau reload, dùng cho canvas/WASM Preview/PDF/SVG/browser print; xoá font có confirm. Trước khi agent print, PWA sync các custom font đang dùng qua `POST /v1/fonts` (agent v1.2.1+, hiện tại 1.4.1); font bundled lazy (OpenMono Nerd) cũng được sync theo batch ≤8 font.
 - Dynamic data profiles: connection fields + query + formats JSON được lưu local (`sld.dataProfiles`); password không lưu. Chọn profile để điền lại nhanh, Load via agent thành công sẽ tự lưu/cập nhật profile.
 - Offline pack trong Help: tải WASM renderer + Latin fonts vào Cache Storage; sau đó Preview/Export/browser print hoạt động offline. CJK fonts vẫn load on-demand.
 - Status bar có nút chuyển record `« ‹ Data · 3/50 › »`; đổi record cập nhật canvas/validation ngay, đồng bộ với Preview.
@@ -320,11 +321,11 @@ Agent query guard:
 
 ## Security hardening (single-user)
 
-Agent v1.4.0 keeps the local-link hardening from v1.2.1 while keeping the single-user flow:
+Agent v1.4.1 keeps the local-link hardening from v1.2.1 while keeping the single-user flow; private-LAN/local origins are also allowed for local previews and self-hosted PWA testing.
 
 - Pair code generated automatically is single-use and expires after 15 minutes; `/v1/pair` is rate-limited (8 failed attempts/minute, 60s lockout). `-pair-code` is intended for development/tests.
 - `POST /v1/token/rotate` (authenticated) rotates and persists the bearer token; PWA Agent dialog has **Rotate token**.
-- CORS allowlist: loopback/localhost origins are allowed automatically. Production release builds bake the PWA origin(s) via `defaultAllowedOrigins` (`scripts/build-agent-release.sh https://labeldesign.coresystem.vn 1.4.0`), so end users do not pass flags. `-allowed-origins` remains available for dev/extra origins. Disallowed Origins receive 403.
+- CORS allowlist: loopback/localhost, private/LAN IP ranges (`10/8`, `172.16/12`, `192.168/16`, IPv6 private) and `*.local` origins are allowed automatically since 1.4.1; production release builds also bake the PWA origin(s) via `defaultAllowedOrigins` (`scripts/build-agent-release.sh https://labeldesign.coresystem.vn 1.4.1`), so end users do not pass flags. `-allowed-origins` (and `start-agent.sh "$@"` / `start-agent.cmd %*`) remains available for public dev/preview origins. Disallowed Origins receive 403 and are logged with status in the access log.
 - Dynamic data: SQLite paths must resolve under `-sqlite-roots` (default: agent working directory + jobs directory); SQL Server hosts must be listed in `-sql-hosts`; queries get `-query-timeout` (default 15s), max 4000 chars, no comments/semicolon/multiple statements/DML/DDL keywords. `-sql-trust-cert` is false by default for SQL Server TLS validation.
 - Print: `/v1/print` rejects TCP address override (use saved printer profiles); job files are `0600` and jobs dir `0700`.
 - Font sync `/v1/fonts`: max 8 fonts, 32 MB decoded total per request.
@@ -335,7 +336,7 @@ Start agent examples:
 Production release build (bakes the origin into the exe; include `start-agent.cmd` + SHA256SUMS in the GitHub release):
 
 ```bash
-scripts/build-agent-release.sh https://labeldesign.coresystem.vn 1.4.0
+scripts/build-agent-release.sh https://labeldesign.coresystem.vn 1.4.1
 ```
 
 End-user flow:
@@ -365,8 +366,8 @@ cd pwa
 - Output directory là `web/`, không có build step trên Pages: deploy bản đã build sẵn (Windows/Linux Go toolchain không cần có trên CI).
 - Cloudflare cung cấp HTTPS nên không cần self-signed cert cho PWA. PWA build với base `/` và deploy tại `/`; `web/_headers` áp dụng cho `/*`.
 - Custom domain `labeldesign.coresystem.vn`: Pages project → Custom domains → thêm domain, sau đó trỏ CNAME `labeldesign` về `<project>.pages.dev` (proxied) trong zone `coresystem.vn`.
-- Agent binary không nằm trong Pages bundle; Agent dialog trỏ tới release `pwa-v1.4.0` (Windows/Linux asset chọn theo OS).
-- Release `pwa-v1.4.0` phát hành kèm `sld-agent-windows-amd64.zip`, `sld-agent-linux-amd64.tar.gz` và `SHA256SUMS`. PWA link trực tiếp tới asset đã pin theo tag.
+- Agent binary không nằm trong Pages bundle; Agent dialog trỏ tới release `pwa-v1.4.1` (Windows/Linux asset chọn theo OS).
+- Release `pwa-v1.4.1` phát hành kèm `sld-agent-windows-amd64.zip`, `sld-agent-linux-amd64.tar.gz` và `SHA256SUMS`. PWA link trực tiếp tới asset đã pin theo tag.
 - Mỗi lần deploy bump `CACHE` trong `web/sw.js`; PWA sẽ hiện banner cập nhật thay vì tự reload khi đang thiết kế.
 
 ## Test tự động
@@ -527,6 +528,7 @@ Môi trường test:
 | PWA 1.4.0: Access .mdb 1 record + .accdb 65 records, table source + date normalization | PASS |
 | Agent 1.4.0 languages: ZPL/ZPL-raster/TSPL/TSPL-raster/SBPL/DPL/IPL file sink | PASS |
 | Agent 1.4.0: SBPL/DPL/IPL output validated with online viewers (LabelZoom/Labelize) | PASS — SBPL/ZPL/TSPL, DPL (LabelZoom + Labelize), IPL (LabelZoom) |
+| Agent 1.4.1: CORS cho preview/LAN private IP + `-allowed-origins` pass-through, log 403; PWA `Agent origin blocked` diagnostic | PASS |
 | Agent 1.4.0 release build: static Linux + Windows artifacts (`build/agent-release`), go test/vet | PASS |
 
 | Agent + SATO barcodes: 18 new formats printed via agent file sink (native ZPL fallback + ZPL raster), Linux local | PASS — 494870 / 900700 bytes |

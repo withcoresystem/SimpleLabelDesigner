@@ -46,8 +46,8 @@ import (
 
 var (
 	// version and defaultAllowedOrigins can be overridden at build time:
-	//   go build -ldflags "-X main.version=1.4.0 -X main.defaultAllowedOrigins=https://sld.example.com"
-	version               = "1.4.0"
+	//   go build -ldflags "-X main.version=1.4.1 -X main.defaultAllowedOrigins=https://sld.example.com"
+	version               = "1.4.1"
 	defaultAllowedOrigins = ""
 )
 
@@ -1148,7 +1148,13 @@ func (s *server) originAllowed(origin string) bool {
 		return false
 	}
 	host := strings.ToLower(parsed.Hostname())
-	return host == "127.0.0.1" || host == "localhost" || host == "::1"
+	if host == "localhost" || host == "::1" || strings.HasSuffix(host, ".localhost") || strings.HasSuffix(host, ".local") {
+		return true
+	}
+	if ip := net.ParseIP(host); ip != nil && (ip.IsLoopback() || ip.IsPrivate()) {
+		return true
+	}
+	return false
 }
 
 func normalizeOrigin(origin string) string {
@@ -1198,11 +1204,22 @@ func defaultSQLiteRoots(jobsDir, extra string) []string {
 	return roots
 }
 
+type statusRecorder struct {
+	http.ResponseWriter
+	status int
+}
+
+func (r *statusRecorder) WriteHeader(code int) {
+	r.status = code
+	r.ResponseWriter.WriteHeader(code)
+}
+
 func logRequests(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
-		next.ServeHTTP(w, r)
-		log.Printf("%s %s %s", r.Method, r.URL.Path, time.Since(start).Round(time.Millisecond))
+		rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
+		next.ServeHTTP(rec, r)
+		log.Printf("%s %s %d %s", r.Method, r.URL.Path, rec.status, time.Since(start).Round(time.Millisecond))
 	})
 }
 

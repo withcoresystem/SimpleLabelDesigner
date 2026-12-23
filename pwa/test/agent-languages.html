@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="utf-8" />
-  <title>SLD agent 1.4.0 print language test</title>
+  <title>SLD agent 1.4.1 print language test</title>
   <style>
     body { font: 14px/1.5 monospace; padding: 20px; background: #f8fafc; color: #0f172a; }
     pre { background: #fff; border: 1px solid #dbe3ec; border-radius: 8px; padding: 14px; white-space: pre-wrap; }
@@ -10,7 +10,7 @@
   </style>
 </head>
 <body>
-  <h1>SLD agent 1.4.0 print language test</h1>
+  <h1>SLD agent 1.4.1 print language test</h1>
   <pre id="out">running…</pre>
   <script>
     const out = document.getElementById("out");
@@ -31,7 +31,7 @@
       try {
         const health = await json(`${base}/v1/health`);
         log(`HEALTH OK platform=${health.platform} version=${health.version}`, "ok");
-        if (health.version !== "1.4.0") throw new Error(`agent version ${health.version} != 1.4.0`);
+        if (health.version !== "1.4.1") throw new Error(`agent version ${health.version} != 1.4.1`);
 
         const paired = await json(`${base}/v1/pair`, {
           method: "POST",

@@ -313,8 +313,9 @@
   let speed = $state(4)
 
   const AGENT_URL = 'http://127.0.0.1:17890'
-  const APP_VERSION = '1.4.0'
-  const AGENT_RELEASE_TAG = 'pwa-v1.4.0'
+  const SITE_ORIGIN = typeof location !== 'undefined' ? location.origin : ''
+  const APP_VERSION = '1.4.1'
+  const AGENT_RELEASE_TAG = 'pwa-v1.4.1'
   const AGENT_RELEASES_URL = `https://github.com/withcoresystem/SimpleLabelDesigner/releases/tag/${AGENT_RELEASE_TAG}`
   const AGENT_WINDOWS_URL = `https://github.com/withcoresystem/SimpleLabelDesigner/releases/download/${AGENT_RELEASE_TAG}/sld-agent-windows-amd64.zip`
   const AGENT_LINUX_URL = `https://github.com/withcoresystem/SimpleLabelDesigner/releases/download/${AGENT_RELEASE_TAG}/sld-agent-linux-amd64.tar.gz`
@@ -328,15 +329,18 @@
   const agentDownload = $derived(agentDownloadInfo())
   let agentOnline = $state(false)
   let agentPlatform = $state('')
+  let agentBlockedOrigin = $state(false)
   let agentPaired = $state(Boolean(localStorage.getItem('sld.agentToken')))
   const agentStatusText = $derived(
     agentOnline && agentPaired
       ? 'Agent connected'
       : agentOnline
         ? 'Agent found'
-        : agentPaired
-          ? 'Agent offline'
-          : 'Agent not configured',
+        : agentBlockedOrigin
+          ? 'Agent origin blocked'
+          : agentPaired
+            ? 'Agent offline'
+            : 'Agent not configured',
   )
   let agentMessage = $state('Agent: checking…')
   let pairCode = $state('')
@@ -1983,6 +1987,7 @@
       if (seq !== agentCheckSeq) return
       if (!health?.ok) throw new Error('Agent is not ready')
       agentOnline = true
+      agentBlockedOrigin = false
       agentPlatform = String(health.platform || '')
       if (agentPaired) {
         const token = localStorage.getItem('sld.agentToken') || ''
@@ -2023,7 +2028,18 @@
       if (seq !== agentCheckSeq) return
       agentOnline = false
       agentPlatform = ''
-      const nextMessage = agentPaired ? 'Agent offline at 127.0.0.1:17890' : 'Agent not found at 127.0.0.1:17890'
+      // A normal fetch can be blocked by CORS even when the agent is running.
+      // An opaque no-cors probe distinguishes "not running" from "origin denied".
+      let blocked = false
+      try {
+        await fetchAgent(`${AGENT_URL}/v1/health`, { mode: 'no-cors', cache: 'no-store' })
+        blocked = true
+      } catch {}
+      if (seq !== agentCheckSeq) return
+      agentBlockedOrigin = blocked
+      const nextMessage = blocked
+        ? `Agent is running at 127.0.0.1:17890, but this site origin (${SITE_ORIGIN}) is not allowed. Restart the agent with -allowed-origins ${SITE_ORIGIN}.`
+        : agentPaired ? 'Agent offline at 127.0.0.1:17890' : 'Agent not found at 127.0.0.1:17890'
       if (nextMessage !== agentMessage) agentMessage = nextMessage
     }
   }

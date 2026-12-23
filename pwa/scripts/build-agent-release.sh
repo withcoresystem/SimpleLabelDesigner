@@ -9,7 +9,7 @@
 set -euo pipefail
 
 origin="${1:-}"
-version="${2:-1.4.0}"
+version="${2:-1.4.1}"
 if [ -z "$origin" ]; then
   echo "usage: $0 <pwa-origin[,more-origins]> [version]" >&2
   exit 1
@@ -34,7 +34,7 @@ setlocal
 cd /d "%~dp0"
 if not exist data mkdir data
 if not exist data\jobs mkdir data\jobs
-sld-agent.exe -listen 127.0.0.1:17890 -jobs data\jobs -token-file data\agent-token -pair-file data\pair-code.txt -printers-file data\printers.json
+sld-agent.exe -listen 127.0.0.1:17890 -jobs data\jobs -token-file data\agent-token -pair-file data\pair-code.txt -printers-file data\printers.json %*
 echo.
 pause
 CMD
@@ -44,7 +44,7 @@ cat > "$out/linux/start-agent.sh" <<'SH'
 set -euo pipefail
 cd "$(dirname "$0")"
 mkdir -p data/jobs
-exec ./sld-agent -listen 127.0.0.1:17890 -jobs data/jobs -token-file data/agent-token -pair-file data/pair-code.txt -printers-file data/printers.json
+exec ./sld-agent -listen 127.0.0.1:17890 -jobs data/jobs -token-file data/agent-token -pair-file data/pair-code.txt -printers-file data/printers.json "$@"
 SH
 chmod +x "$out/linux/start-agent.sh"
 

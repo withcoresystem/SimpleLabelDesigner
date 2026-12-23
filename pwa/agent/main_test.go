@@ -124,3 +124,26 @@ func TestLoadPrintersSeedsAndNormalizes(t *testing.T) {
 		t.Fatalf("file address not normalized: %q", item.Address)
 	}
 }
+
+func TestOriginAllowedPrivateAndConfigured(t *testing.T) {
+	s := &server{allowedOrigins: map[string]bool{"https://labeldesign.coresystem.vn": true}}
+	for _, origin := range []string{
+		"https://labeldesign.coresystem.vn",
+		"https://192.168.80.160:8443",
+		"http://192.168.80.160:8080",
+		"http://10.1.2.3:8080",
+		"http://172.16.5.4:8080",
+		"http://localhost:5173",
+		"http://127.0.0.1:8080",
+		"http://preview.local:8080",
+	} {
+		if !s.originAllowed(origin) {
+			t.Errorf("origin %q should be allowed", origin)
+		}
+	}
+	for _, origin := range []string{"https://evil.example", "https://8.8.8.8", "null", ""} {
+		if s.originAllowed(origin) {
+			t.Errorf("origin %q should be rejected", origin)
+		}
+	}
+}
