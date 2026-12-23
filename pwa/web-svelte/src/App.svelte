@@ -9,6 +9,7 @@
   import { resolveCodePattern } from './lib/code'
   import { clearCustomFonts, listCustomFonts } from './lib/fonts'
   import { AccessPasswordRequiredError, readAccessTables } from './lib/access'
+  import { joinTableLabel, joinTableRows, tableColumns, validateTableJoin, type TableJoinConfig, type TableJoinSpec } from './lib/tableJoin'
   import defaultTemplateJson from './lib/default-template.json'
   import { THEME_PROFILES, THEME_STORAGE_KEY, applyThemeProfile, loadThemeProfile, themeProfile, type ThemeId } from './lib/themes'
   import { BARCODE_DEFS, DEFAULT_BARCODE_IDS } from './lib/barcodes'
@@ -314,8 +315,8 @@
 
   const AGENT_URL = 'http://127.0.0.1:17890'
   const SITE_ORIGIN = typeof location !== 'undefined' ? location.origin : ''
-  const APP_VERSION = '1.4.1'
-  const AGENT_RELEASE_TAG = 'pwa-v1.4.1'
+  const APP_VERSION = '1.4.2'
+  const AGENT_RELEASE_TAG = 'pwa-v1.4.2'
   const AGENT_RELEASES_URL = `https://github.com/withcoresystem/SimpleLabelDesigner/releases/tag/${AGENT_RELEASE_TAG}`
   const AGENT_WINDOWS_URL = `https://github.com/withcoresystem/SimpleLabelDesigner/releases/download/${AGENT_RELEASE_TAG}/sld-agent-windows-amd64.zip`
   const AGENT_LINUX_URL = `https://github.com/withcoresystem/SimpleLabelDesigner/releases/download/${AGENT_RELEASE_TAG}/sld-agent-linux-amd64.tar.gz`
@@ -362,8 +363,19 @@
   let excelSheets = $state<ExcelSheet[]>([])
   let excelSheetChoice = $state('0')
   let excelFileName = $state('')
+  let excelJoin = $state<TableJoinConfig | null>(null)
+  let joinOpen = $state(false)
+  let joinDraft = $state<TableJoinConfig>({ baseTable: '', joins: [] })
+  let joinError = $state('')
   const excelTotalRows = $derived(excelSheets.reduce((sum, sheet) => sum + sheet.rows.length, 0))
   const isAccessSource = $derived(/\.(mdb|accdb)$/i.test(excelFileName))
+  const isJsonSource = $derived(/\.json$/i.test(excelFileName))
+  const isExcelSource = $derived(!isAccessSource && !isJsonSource)
+  const excelJoinSummary = $derived(joinTableLabel(excelJoin))
+  const excelJoinRowCount = $derived.by(() => {
+    if (!excelJoin) return 0
+    try { return joinTableRows(excelSheets, excelJoin).rows.length } catch { return 0 }
+  })
   let batchFormat = $state('pdf')
   let dataInput: HTMLInputElement | undefined
   let dataKind = $state('sqlite')
@@ -386,7 +398,7 @@
   const themeInfo = $derived(themeProfile(theme))
   let iconsOpen = $state(false)
   let characterOpen = $state(false)
-  const appModalOpen = $derived(openOpen || saveAsOpen || exportOpen || printOpen || agentOpen || aboutOpen || storageOpen || printerSettingsOpen || dataOpen || formatOpen || iconsOpen || characterOpen || settingsOpen || pageSettingsOpen)
+  const appModalOpen = $derived(openOpen || saveAsOpen || exportOpen || printOpen || agentOpen || aboutOpen || storageOpen || printerSettingsOpen || dataOpen || joinOpen || formatOpen || iconsOpen || characterOpen || settingsOpen || pageSettingsOpen)
   let iconCatalog = $state<TablerCatalog | null>(null)
   let iconCatalogLoading = $state(false)
   let iconCatalogError = $state('')
@@ -642,12 +654,13 @@
       .sort((a, b) => a.name.localeCompare(b.name))
   }
 
-  function excelState(): { fileName: string; choice: string; sheets: ExcelSheet[] } | null {
+  function excelState(): { fileName: string; choice: string; sheets: ExcelSheet[]; join?: TableJoinConfig | null } | null {
     if (!excelSheets.length) return null
     return {
       fileName: excelFileName,
       choice: excelSheetChoice,
       sheets: JSON.parse(JSON.stringify(excelSheets)) as ExcelSheet[],
+      join: excelJoin ? JSON.parse(JSON.stringify(excelJoin)) as TableJoinConfig : null,
     }
   }
 
@@ -899,6 +912,8 @@
     excelSheets = []
     excelSheetChoice = '0'
     excelFileName = ''
+    excelJoin = null
+    joinOpen = false
     dataFormats = '{}'
     dataFormatSpecs = {}
     formatDraftSpecs = {}
@@ -1010,6 +1025,11 @@
     })
   }
 
+  function importableJsonRows(value: unknown): Record<string, unknown>[] {
+    if (!Array.isArray(value)) return []
+    return value.filter((item): item is Record<string, unknown> => !!item && typeof item === 'object' && !Array.isArray(item))
+  }
+
   async function importData(event: Event) {
     const input = event.currentTarget as HTMLInputElement
     const file = input.files?.[0]
@@ -1023,12 +1043,21 @@
       const name = file.name.toLowerCase()
       if (name.endsWith('.json')) {
         const parsed = JSON.parse(await file.text()) as unknown
-        if (Array.isArray(parsed)) rows = parsed as Record<string, unknown>[]
-        else if (parsed && typeof parsed === 'object') {
-          const arrays = Object.values(parsed).filter(Array.isArray)
-          if (arrays.length === 1) rows = arrays[0] as Record<string, unknown>[]
+        if (Array.isArray(parsed)) {
+          rows = normalizeImportedRows(importableJsonRows(parsed))
+        } else if (parsed && typeof parsed === 'object') {
+          const tables = Object.entries(parsed as Record<string, unknown>)
+            .filter(([, value]) => Array.isArray(value))
+            .map(([tableName, value]) => ({ name: tableName, rows: normalizeImportedRows(importableJsonRows(value)) }))
+            .filter((table) => table.rows.length > 0)
+          if (tables.length === 1) {
+            rows = tables[0].rows
+          } else if (tables.length > 1) {
+            sheets = tables
+            sheetChoice = '0'
+            rows = sheets[0].rows
+          }
         }
-        rows = normalizeImportedRows(rows)
       } else if (name.endsWith('.csv') || name.endsWith('.tsv')) {
         const workbook = XLSX.read(await file.text(), { type: 'string', raw: true })
         rows = XLSX.utils.sheet_to_json(workbook.Sheets[workbook.SheetNames[0]], { defval: '', raw: true }) as Record<string, unknown>[]
@@ -1071,6 +1100,8 @@
       excelSheets = sheets
       excelSheetChoice = sheetChoice
       excelFileName = sheets.length > 0 ? file.name : ''
+      excelJoin = null
+      joinOpen = false
       setRows(formatted)
       records = getRows()
       recordIndex = 0
@@ -1087,9 +1118,18 @@
     if (!excelSheets.length) return
     let rows: Record<string, unknown>[] = []
     let label = ''
-    if (choice === 'all') {
+    if (choice === 'join') {
+      if (!excelJoin) return
+      try {
+        rows = joinTableRows(excelSheets, excelJoin).rows
+      } catch (error) {
+        status = `Join failed: ${(error as Error).message}`
+        return
+      }
+      label = `joined ${joinTableLabel(excelJoin)}`
+    } else if (choice === 'all') {
       rows = excelSheets.flatMap((sheet) => sheet.rows)
-      label = 'all worksheets'
+      label = isExcelSource ? 'all worksheets' : 'all tables'
     } else {
       const sheet = excelSheets[Number(choice)]
       if (!sheet) return
@@ -1104,10 +1144,112 @@
       records = getRows()
       recordIndex = 0
       scheduleAutosave()
-      status = `Loaded ${records.length} record(s) from ${excelFileName || 'Excel'} · ${label}`
+      status = `Loaded ${records.length} record(s) from ${excelFileName || (isAccessSource ? 'Access' : isJsonSource ? 'JSON' : 'Excel')} · ${label}`
     } catch (error) {
-      status = `Worksheet format failed: ${(error as Error).message}`
+      status = `Data selection failed: ${(error as Error).message}`
     }
+  }
+
+  function tableColumnsFor(name: string): string[] {
+    const table = excelSheets.find((sheet) => sheet.name === name)
+    return table ? tableColumns(table.rows) : []
+  }
+
+  function autoJoinRow(baseTable: string, table: string): TableJoinSpec {
+    const baseCols = tableColumnsFor(baseTable)
+    const rightCols = tableColumnsFor(table)
+    const shared = baseCols.find((col) => rightCols.some((right) => right.toLowerCase() === col.toLowerCase())) || ''
+    const rightMatch = shared ? (rightCols.find((right) => right.toLowerCase() === shared.toLowerCase()) || '') : ''
+    return { table, leftColumn: shared, rightColumn: rightMatch }
+  }
+
+  function openJoinDialog(): void {
+    if (excelSheets.length < 2) return
+    const currentSheet = excelSheetChoice !== 'all' && excelSheetChoice !== 'join'
+      ? excelSheets[Number(excelSheetChoice)]?.name
+      : ''
+    let base = excelJoin?.baseTable || currentSheet || excelSheets[0].name
+    if (!excelSheets.some((sheet) => sheet.name === base)) base = excelSheets[0].name
+    let joins: TableJoinSpec[] = excelJoin ? excelJoin.joins.map((join) => ({ ...join })) : []
+    if (!joins.length) {
+      const other = excelSheets.find((sheet) => sheet.name !== base)
+      if (other) joins = [autoJoinRow(base, other.name)]
+    }
+    joinDraft = { baseTable: base, joins }
+    joinError = ''
+    joinOpen = true
+  }
+
+  function setJoinBase(table: string): void {
+    const previous = joinDraft.baseTable
+    let joins = joinDraft.joins
+      .filter((join) => join.table !== table)
+      .map((join) => {
+        const baseCols = tableColumnsFor(table)
+        const rightCols = tableColumnsFor(join.table)
+        const leftValid = baseCols.includes(join.leftColumn)
+        const rightValid = rightCols.includes(join.rightColumn)
+        if (leftValid && rightValid) return join
+        if (table !== previous && (!leftValid || !rightValid)) {
+          const auto = autoJoinRow(table, join.table)
+          return {
+            table: join.table,
+            leftColumn: leftValid ? join.leftColumn : auto.leftColumn,
+            rightColumn: rightValid ? join.rightColumn : auto.rightColumn,
+          }
+        }
+        return join
+      })
+    if (!joins.length) {
+      const other = excelSheets.find((sheet) => sheet.name !== table)
+      if (other) joins = [autoJoinRow(table, other.name)]
+    }
+    joinDraft = { baseTable: table, joins }
+    joinError = ''
+  }
+
+  function addJoinRow(): void {
+    const used = new Set([joinDraft.baseTable, ...joinDraft.joins.map((join) => join.table)])
+    const other = excelSheets.find((sheet) => !used.has(sheet.name))
+    if (!other) return
+    joinDraft = { ...joinDraft, joins: [...joinDraft.joins, autoJoinRow(joinDraft.baseTable, other.name)] }
+    joinError = ''
+  }
+
+  function updateJoinRow(index: number, patch: Partial<TableJoinSpec>): void {
+    const next = joinDraft.joins.map((join, i) => i === index ? { ...join, ...patch } : join)
+    const changed = next[index]
+    const previous = joinDraft.joins[index]
+    if (previous && patch.table && patch.table !== previous.table) {
+      const auto = autoJoinRow(joinDraft.baseTable, changed.table)
+      next[index] = { ...changed, leftColumn: auto.leftColumn, rightColumn: auto.rightColumn }
+    }
+    joinDraft = { ...joinDraft, joins: next }
+    joinError = ''
+  }
+
+  function removeJoinRow(index: number): void {
+    joinDraft = { ...joinDraft, joins: joinDraft.joins.filter((_, i) => i !== index) }
+    joinError = ''
+  }
+
+  function clearJoin(): void {
+    excelJoin = null
+    joinOpen = false
+    joinError = ''
+    if (excelSheetChoice === 'join') void selectExcelSheet('0')
+  }
+
+  function applyJoin(): void {
+    const error = validateTableJoin(excelSheets, joinDraft)
+    if (error) {
+      joinError = error
+      return
+    }
+    excelJoin = JSON.parse(JSON.stringify(joinDraft)) as TableJoinConfig
+    joinOpen = false
+    joinError = ''
+    void selectExcelSheet('join')
   }
 
   function dataProfileBaseName(): string {
@@ -1284,7 +1426,7 @@
         headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
         body: JSON.stringify(body),
       })
-      const data = (await response.json()) as { rows?: Record<string, unknown>[]; error?: string; rowCount?: number }
+      const data = (await response.json()) as { rows?: Record<string, unknown>[]; error?: string; rowCount?: number; truncated?: boolean }
       if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`)
       const rows = data.rows || []
       if (!rows.length) throw new Error('query returned no rows')
@@ -1296,9 +1438,11 @@
       excelSheets = []
       excelSheetChoice = '0'
       excelFileName = ''
+      excelJoin = null
+      joinOpen = false
       scheduleAutosave()
       const profile = persistLoadedDataProfile()
-      dynamicStatus = `Loaded ${rows.length} dynamic record(s) via agent · ${profile.name}`
+      dynamicStatus = `Loaded ${rows.length} dynamic record(s) via agent${data.truncated ? ' (limit 1000 rows)' : ''} · ${profile.name}`
       status = dynamicStatus
     } catch (error) {
       dynamicStatus = `Dynamic data failed: ${(error as Error).message}`
@@ -2115,6 +2259,7 @@
         rows: JSON.parse(JSON.stringify(records)),
         rawRows: JSON.parse(JSON.stringify(rawRecords)),
         formats: dataFormats,
+        excel: excelState(),
         templates: savedTemplates,
         browserPrintSettings,
         dataProfiles,
@@ -2155,6 +2300,8 @@
     excelSheets = []
     excelSheetChoice = '0'
     excelFileName = ''
+    excelJoin = null
+    joinOpen = false
     dataProfiles = []
     dataProfileId = ''
     dataFormats = '{}'
@@ -2373,7 +2520,7 @@
         rows?: Record<string, unknown>[]
         rawRows?: Record<string, unknown>[]
         formats?: string
-        excel?: { fileName?: string; choice?: string; sheets?: ExcelSheet[] }
+        excel?: { fileName?: string; choice?: string; sheets?: ExcelSheet[]; join?: TableJoinConfig | null }
       } | undefined>('readonly', 'state', (s) => s.get('editor-current'))
       if (saved?.template?.pages?.length || saved?.template?.elements) {
         doc = normalizeTemplateDoc(saved.template)
@@ -2398,8 +2545,12 @@
         if (restored.length) {
           excelSheets = restored
           excelFileName = String(saved.excel.fileName || '')
+          const savedJoin = saved.excel.join && saved.excel.join.baseTable && Array.isArray(saved.excel.join.joins)
+            ? saved.excel.join
+            : null
+          excelJoin = savedJoin && !validateTableJoin(restored, savedJoin) ? savedJoin : null
           const choice = String(saved.excel.choice || '0')
-          excelSheetChoice = choice === 'all' || (Number.isInteger(Number(choice)) && Number(choice) >= 0 && Number(choice) < restored.length) ? choice : '0'
+          excelSheetChoice = (choice === 'join' && excelJoin) || choice === 'all' || (Number.isInteger(Number(choice)) && Number(choice) >= 0 && Number(choice) < restored.length) ? choice : '0'
         }
       }
       await refreshTemplates()
@@ -2429,6 +2580,7 @@
       [settingsOpen, () => { settingsOpen = false }],
       [iconsOpen, () => { iconsOpen = false }],
       [characterOpen, () => { characterOpen = false }],
+      [joinOpen, () => { joinOpen = false }],
       [formatOpen, () => { formatOpen = false }],
       [dataOpen, () => { dataOpen = false }],
       [printerSettingsOpen, () => { printerSettingsOpen = false }],
@@ -3077,19 +3229,27 @@
             <button type="button" class="btn" onclick={() => dataInput?.click()}>Import JSON / CSV / Excel / Access</button>
             <span class="hint">{records.length} record(s)</span>
           </div>
-          <p class="hint">JSON, CSV, TSV, Excel and Microsoft Access (.mdb/.accdb) work offline and are stored locally in this browser. No agent required. Multi-sheet Excel workbooks and Access tables let you choose a worksheet/table or combine all.</p>
+          <p class="hint">JSON, CSV, TSV, Excel and Microsoft Access (.mdb/.accdb) work offline and are stored locally in this browser. No agent required. Multi-table sources (Excel worksheets, Access tables, JSON arrays) can be switched, stacked, or joined by matching keys.</p>
           {#if excelSheets.length}
-            <p class="hint">{isAccessSource ? 'Access source' : 'Excel source'}: <span class="mono">{excelFileName || (isAccessSource ? 'database' : 'workbook')}</span> · {excelSheetChoice === 'all' ? (isAccessSource ? 'all tables' : 'all worksheets') : (excelSheets[Number(excelSheetChoice)]?.name || (isAccessSource ? 'table' : 'sheet'))}</p>
+            <p class="hint">{isAccessSource ? 'Access source' : isJsonSource ? 'JSON source' : 'Excel source'}: <span class="mono">{excelFileName || (isAccessSource ? 'database' : isJsonSource ? 'JSON' : 'workbook')}</span> · {excelSheetChoice === 'join' && excelJoin ? `joined ${excelJoinSummary}` : excelSheetChoice === 'all' ? (isExcelSource ? 'all worksheets' : 'all tables') : (excelSheets[Number(excelSheetChoice)]?.name || (isAccessSource || isJsonSource ? 'table' : 'sheet'))}</p>
           {/if}
           {#if excelSheets.length > 1}
-            <label class="field">{isAccessSource ? 'Table' : 'Worksheet'}
+            <label class="field">{isExcelSource ? 'Worksheet' : 'Table'}
               <select value={excelSheetChoice} onchange={(event) => selectExcelSheet(event.currentTarget.value)}>
                 {#each excelSheets as sheet, index (sheet.name)}
                   <option value={String(index)}>{sheet.name} ({sheet.rows.length})</option>
                 {/each}
-                <option value="all">{isAccessSource ? 'All tables' : 'All worksheets'} ({excelTotalRows})</option>
+                <option value="all">{isExcelSource ? 'All worksheets' : 'All tables'} ({excelTotalRows})</option>
+                {#if excelJoin}
+                  <option value="join">Joined: {excelJoinSummary} ({excelJoinRowCount})</option>
+                {/if}
               </select>
             </label>
+            <div class="row static-join-actions">
+              <button type="button" class="btn small" onclick={openJoinDialog}>Join tables…</button>
+              {#if excelJoin}<button type="button" class="btn small" onclick={clearJoin}>Clear join</button>{/if}
+              <span class="hint">Left join keeps every base row and adds columns from related tables.{#if excelSheetChoice === 'all'} Stacked rows are not linked between tables — use Join tables… for related data.{/if}</span>
+            </div>
           {/if}
           <div class="data-preview-row">
             <label class="field">Preview record
@@ -3116,7 +3276,7 @@
             <summary>Dynamic data — SQLite / SQL Server <span class="optional-tag">Optional</span></summary>
             <fieldset class="agent-fieldset" disabled={!agentPaired}>
               <p class="hint">
-                Dynamic queries require the optional local agent. Static imports and Column format above work without it.
+                Dynamic queries require the optional local agent. Static imports and Column format above work without it. Use one read-only SELECT/WITH statement per load (comments and multiple statements are rejected; max 1000 rows).
               </p>
               <div class="data-profile-row">
                 <label class="field">Saved data source
@@ -3166,6 +3326,74 @@
     </div>
   {/if}
 
+  {#if joinOpen}
+    <div class="modal-backdrop" onclick={() => (joinOpen = false)}>
+      <div class="modal join-modal" onclick={(event) => event.stopPropagation()}>
+        <div class="modal-head">
+          <div>
+            <h2>Join tables</h2>
+            <p class="hint" style="margin:3px 0 0">Left join: keep every base row and add columns from related tables by matching keys. Duplicate column names are prefixed with the table name (for example customers.name).</p>
+          </div>
+          <button type="button" class="icon-btn" onclick={() => (joinOpen = false)}>×</button>
+        </div>
+        <div class="modal-body">
+          <label class="field">Base table
+            <select value={joinDraft.baseTable} onchange={(event) => setJoinBase(event.currentTarget.value)}>
+              {#each excelSheets as sheet (sheet.name)}
+                <option value={sheet.name}>{sheet.name} ({sheet.rows.length})</option>
+              {/each}
+            </select>
+          </label>
+          {#if joinDraft.joins.length}
+            <div class="join-rules">
+              {#each joinDraft.joins as join, index (`join-${index}-${joinDraft.baseTable}-${join.table}`)}
+                <div class="join-rule">
+                  <label class="field">Join table
+                    <select value={join.table} onchange={(event) => updateJoinRow(index, { table: event.currentTarget.value })}>
+                      {#each excelSheets as sheet (sheet.name)}
+                        {#if sheet.name !== joinDraft.baseTable && (sheet.name === join.table || !joinDraft.joins.some((other, otherIndex) => otherIndex !== index && other.table === sheet.name))}
+                          <option value={sheet.name}>{sheet.name}</option>
+                        {/if}
+                      {/each}
+                    </select>
+                  </label>
+                  <label class="field">Base column
+                    <select value={join.leftColumn} onchange={(event) => updateJoinRow(index, { leftColumn: event.currentTarget.value })}>
+                      <option value="">Choose…</option>
+                      {#each tableColumnsFor(joinDraft.baseTable) as column}
+                        <option value={column}>{column}</option>
+                      {/each}
+                    </select>
+                  </label>
+                  <span class="join-equals">=</span>
+                  <label class="field">Joined column
+                    <select value={join.rightColumn} onchange={(event) => updateJoinRow(index, { rightColumn: event.currentTarget.value })}>
+                      <option value="">Choose…</option>
+                      {#each tableColumnsFor(join.table) as column}
+                        <option value={column}>{column}</option>
+                      {/each}
+                    </select>
+                  </label>
+                  <button type="button" class="icon-btn" title="Remove join" onclick={() => removeJoinRow(index)}>×</button>
+                </div>
+              {/each}
+            </div>
+          {:else}
+            <p class="hint">No joins yet. Add a join to combine columns from another table.</p>
+          {/if}
+          <div class="row">
+            <button type="button" class="btn small" onclick={addJoinRow} disabled={joinDraft.joins.length + 1 >= excelSheets.length}>+ Add join</button>
+            {#if excelJoin}<button type="button" class="btn small" onclick={clearJoin}>Clear join</button>{/if}
+          </div>
+          {#if joinError}<div class="error-box">{joinError}</div>{/if}
+        </div>
+        <div class="modal-foot">
+          <button type="button" class="btn" onclick={() => (joinOpen = false)}>Cancel</button>
+          <button type="button" class="btn primary" onclick={applyJoin}>Apply join</button>
+        </div>
+      </div>
+    </div>
+  {/if}
   {#if formatOpen}
     <div class="modal-backdrop" onclick={() => (formatOpen = false)}>
       <div class="modal column-format-modal" onclick={(event) => event.stopPropagation()}>
@@ -3659,4 +3887,11 @@
   .printer-actions { display: flex; flex-wrap: wrap; gap: 6px; padding-top: 4px; }
   .printer-ok { color: #047857 !important; }
   .agent-fieldset:disabled { opacity: .55; }
+  .static-join-actions { align-items: center; gap: 6px; flex-wrap: wrap; margin: -2px 0 8px; }
+  .static-join-actions .hint { margin-left: auto; text-align: right; }
+  .join-modal { width: min(780px, calc(100vw - 32px)); }
+  .join-rules { display: flex; flex-direction: column; gap: 8px; margin: 8px 0; }
+  .join-rule { display: grid; grid-template-columns: minmax(130px, 1fr) minmax(130px, 1fr) auto minmax(130px, 1fr) auto; gap: 8px; align-items: end; padding: 8px; border: 1px solid #dbe3ec; border-radius: 8px; background: #fbfcfe; }
+  .join-equals { padding-bottom: 8px; color: #64748b; font-weight: 700; }
+  .join-modal .field { margin: 0; }
 </style>

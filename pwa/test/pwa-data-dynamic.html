@@ -1,0 +1,154 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>SLD PWA dynamic data audit (mock agent)</title>
+  <style>
+    body { font: 14px/1.5 monospace; padding: 20px; background: #f8fafc; color: #0f172a; }
+    pre { background: #fff; border: 1px solid #dbe3ec; border-radius: 8px; padding: 14px; white-space: pre-wrap; }
+    iframe { width: 1400px; height: 900px; border: 1px solid #94a3b8; border-radius: 8px; }
+    .ok { color: #047857; } .err { color: #b42318; }
+  </style>
+</head>
+<body>
+  <h1>SLD PWA dynamic data audit</h1>
+  <pre id="out">running…</pre>
+  <iframe id="app" src="/" title="SLD Editor"></iframe>
+  <script>
+    const out = document.getElementById("out");
+    const frame = document.getElementById("app");
+    function log(line, cls = "") { const span = document.createElement("span"); span.className = cls; span.textContent = line + "\n"; out.append(span); }
+    const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+    async function waitFor(fn, timeout = 30000) {
+      const started = Date.now();
+      while (Date.now() - started < timeout) { try { const value = fn(); if (value) return value; } catch {} await sleep(100); }
+      throw new Error("timeout waiting for condition");
+    }
+    const action = (doc, text) => [...doc.querySelectorAll(".app-actions button")].find((item) => item.textContent.trim() === text);
+    const modal = (doc, title) => [...doc.querySelectorAll(".modal")].find((item) => item.querySelector("h2")?.textContent.trim() === title);
+    const fieldByLabel = (scope, label) => [...scope.querySelectorAll("label.field")].find((item) => item.firstChild && item.firstChild.textContent.trim() === label);
+    const statusOf = (doc) => doc.querySelector(".editor-statusbar .status-app")?.textContent || "";
+    const jsonResponse = (data, status = 200) => new Response(JSON.stringify(data), { status, headers: { "Content-Type": "application/json" } });
+    frame.addEventListener("load", async () => {
+      const doc = frame.contentDocument;
+      const win = frame.contentWindow;
+      try {
+        await waitFor(() => doc.querySelector(".app-toolbar") && doc.querySelector("canvas"), 20000);
+        await waitFor(() => statusOf(doc).includes("Storage ready"), 15000);
+        log("EDITOR READY", "ok");
+
+        const originalFetch = win.fetch.bind(win);
+        let queryCalls = [];
+        let failNextQuery = false;
+        const dynamicRows = [
+          { order_no: "SO-1001", customer: "alpha", qty: 12, joined_name: "Alpha Ltd" },
+          { order_no: "SO-1002", customer: "beta", qty: 4, joined_name: "Beta Co" },
+        ];
+        win.fetch = async (input, init) => {
+          const url = typeof input === "string" ? input : input?.url || "";
+          if (url.startsWith("http://127.0.0.1:17890/v1/health")) {
+            return jsonResponse({ ok: true, platform: "linux", service: "sld-agent", version: "1.4.1", pairRequired: true, auth: "bearer" });
+          }
+          if (url.startsWith("http://127.0.0.1:17890/v1/printers")) return jsonResponse({ printers: [], defaultId: "" });
+          if (url.startsWith("http://127.0.0.1:17890/v1/data/query")) {
+            const body = JSON.parse(init?.body || "{}");
+            queryCalls.push(body);
+            if (failNextQuery) return jsonResponse({ error: "mock query error" }, 400);
+            return jsonResponse({ columns: [{ name: "order_no", type: "text", nullable: false }], rows: dynamicRows, rowCount: dynamicRows.length, truncated: false });
+          }
+          return originalFetch(input, init);
+        };
+        win.localStorage.setItem("sld.agentToken", "mock-token");
+        win.dispatchEvent(new win.Event("focus"));
+        await waitFor(() => doc.querySelector(".editor-statusbar .status-agent")?.textContent.includes("Agent connected"), 8000);
+        log("MOCK AGENT CONNECTED", "ok");
+
+        // Static CSV first, then dynamic replaces static rows
+        action(doc, "Data").click();
+        let data = await waitFor(() => modal(doc, "Data"), 5000);
+        const csv = new win.TextEncoder().encode("customer,qty\nStatic Co,1\n");
+        const fileInput = doc.querySelector('input[type="file"][accept*=".csv"]');
+        const transfer = new win.DataTransfer();
+        transfer.items.add(new win.File([csv], "before.csv", { type: "text/csv" }));
+        fileInput.files = transfer.files;
+        fileInput.dispatchEvent(new win.Event("change", { bubbles: true }));
+        await waitFor(() => statusOf(doc).includes("Imported 1 record(s) from before.csv"), 15000);
+        log("STATIC CSV LOADED", "ok");
+
+        const fieldset = await waitFor(() => data.querySelector("fieldset.agent-fieldset:not([disabled])"), 5000);
+        const pathInput = fieldByLabel(fieldset, "SQLite path").querySelector("input");
+        pathInput.value = "test/sample.sqlite";
+        pathInput.dispatchEvent(new win.Event("input", { bubbles: true }));
+        const query = fieldByLabel(fieldset, "Query").querySelector("textarea");
+        query.value = "SELECT o.order_no, o.customer, o.qty, c.name AS joined_name FROM orders o JOIN customers c ON c.name = o.customer ORDER BY o.order_no";
+        query.dispatchEvent(new win.Event("input", { bubbles: true }));
+        [...fieldset.querySelectorAll("button")].find((button) => button.textContent.includes("Load via agent")).click();
+        await waitFor(() => data.textContent.includes("Loaded 2 dynamic record(s) via agent"), 20000);
+        if (!queryCalls.length || queryCalls[0].kind !== "sqlite" || queryCalls[0].path !== "test/sample.sqlite" || queryCalls[0].limit !== 1000 || queryCalls[0].formats && Object.keys(queryCalls[0].formats).length) throw new Error("unexpected dynamic query body: " + JSON.stringify(queryCalls[0]));
+        if (!queryCalls[0].query.includes("JOIN customers")) throw new Error("query not forwarded");
+        if (fieldByLabel(data, "Worksheet") || fieldByLabel(data, "Table")) throw new Error("static table picker should clear after dynamic load");
+        let chips = data.querySelector(".data-record-preview")?.textContent || "";
+        if (!chips.includes("SO-1001") || !chips.includes("Alpha Ltd") || !chips.includes("12")) throw new Error("dynamic preview chips wrong: " + chips);
+        log("DYNAMIC LOAD + STATIC REPLACE OK 2 records", "ok");
+
+        // Column formats apply to dynamic rows and re-apply on reload of query
+        [...data.querySelectorAll("button")].find((button) => button.textContent.trim() === "Column format").click();
+        const formatModal = await waitFor(() => modal(doc, "Column format"), 5000);
+        const qtyRow = [...formatModal.querySelectorAll(".data-format-row")].find((row) => row.querySelector(".data-format-name")?.textContent.trim() === "qty");
+        if (!qtyRow) throw new Error("qty column missing from Column format");
+        const typeSelect = [...qtyRow.querySelectorAll("label.mini-field")].find((item) => item.firstChild && item.firstChild.textContent.trim() === "Type")?.querySelector("select");
+        typeSelect.value = "number";
+        typeSelect.dispatchEvent(new win.Event("change", { bubbles: true }));
+        await sleep(150);
+        const decInput = [...qtyRow.querySelectorAll("label.mini-field")].find((item) => item.firstChild && item.firstChild.textContent.trim() === "Decimals")?.querySelector("input");
+        if (!decInput) throw new Error("Decimals input missing after selecting Number");
+        decInput.value = "2";
+        decInput.dispatchEvent(new win.Event("input", { bubbles: true }));
+        [...formatModal.querySelectorAll(".modal-foot .btn")].find((button) => button.textContent.trim() === "Apply").click();
+        await waitFor(() => !modal(doc, "Column format"), 10000);
+        await waitFor(() => (data.querySelector(".data-record-preview")?.textContent || "").includes("12.00"), 5000);
+        data = await waitFor(() => modal(doc, "Data"), 5000);
+        const fieldset2 = await waitFor(() => data.querySelector("fieldset.agent-fieldset:not([disabled])"), 5000);
+        [...fieldset2.querySelectorAll("button")].find((button) => button.textContent.includes("Load via agent")).click();
+        await waitFor(() => queryCalls.length === 2, 10000);
+        await waitFor(() => [...data.querySelectorAll("fieldset.agent-fieldset button")].some((button) => button.textContent.includes("Load via agent") && !button.disabled) && data.textContent.includes("Loaded 2 dynamic record(s) via agent"), 20000);
+        await waitFor(() => (data.querySelector(".data-record-preview")?.textContent || "").includes("12.00"), 5000);
+        log("DYNAMIC COLUMN FORMAT OK qty=12.00 (and re-applied)", "ok");
+
+        // Saved profile does not store password, stores query/path
+        const profileSelect = () => fieldByLabel(data, "Saved data source")?.querySelector("select");
+        await waitFor(() => profileSelect() && profileSelect().value, 5000);
+        const stored = JSON.parse(win.localStorage.getItem("sld.dataProfiles") || "[]");
+        if (!Array.isArray(stored) || !stored.length || JSON.stringify(stored).toLowerCase().includes("password")) throw new Error("profile storage issue: " + JSON.stringify(stored));
+        log("DYNAMIC PROFILE AUTO-SAVE OK", "ok");
+
+        // Dynamic query failure keeps previous rows and reports error
+        const priorChips = data.querySelector(".data-record-preview")?.textContent || "";
+        failNextQuery = true;
+        [...data.querySelectorAll("fieldset.agent-fieldset button")].find((button) => button.textContent.includes("Load via agent")).click();
+        await waitFor(() => data.textContent.includes("Dynamic data failed: mock query error"), 10000);
+        if ((data.querySelector(".data-record-preview")?.textContent || "") !== priorChips) throw new Error("failed dynamic query should keep previous rows");
+        failNextQuery = false;
+        log("DYNAMIC ERROR HANDLING KEEPS ROWS OK", "ok");
+
+        // Binding panel sees dynamic columns
+        [...data.querySelectorAll(".modal-foot .btn")].find((button) => button.textContent.trim() === "Bind fields").click();
+        const binding = await waitFor(() => [...doc.querySelectorAll(".modal")].find((item) => item.querySelector("h2")?.textContent.trim() === "Data source & binding"), 10000);
+        await waitFor(() => binding.querySelectorAll(".data-column").length > 0, 5000);
+        const cols = [...binding.querySelectorAll(".data-column strong")].map((item) => item.textContent.trim());
+        for (const want of ["order_no", "customer", "qty", "joined_name"]) if (!cols.includes(want)) throw new Error("binding column missing " + want + ": " + cols.join(","));
+        log("BINDING PANEL DYNAMIC COLUMNS OK", "ok");
+        win.fetch = originalFetch;
+
+        document.body.dataset.state = "done";
+        document.title = "DONE";
+      } catch (error) {
+        log(`ERROR ${error.message}`, "err");
+        log(`STATUS ${statusOf(doc)}`, "err");
+        document.body.dataset.state = "error";
+        document.title = "ERROR";
+      }
+    });
+  </script>
+</body>
+</html>

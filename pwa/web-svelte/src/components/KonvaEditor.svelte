@@ -2153,7 +2153,11 @@
     if (next !== dataRowIndex) dataRowIndex = next
     if (rows !== dataRowsSource) {
       dataRowsSource = rows
-      dataRows = rows.map((row) => ({ ...row }))
+      const nextRows = rows.map((row) => ({ ...row }))
+      dataRows = nextRows
+      const keys = new Set<string>()
+      for (const row of nextRows) for (const key of Object.keys(row || {})) keys.add(key)
+      dataColumns = [...keys].map((name) => ({ name, type: 'text', nullable: false }))
     }
   })
 
@@ -4105,7 +4109,7 @@
           </section>
           <section class="help-section">
             <div class="section-title">Static data & binding</div>
-            <p><strong>Static data is the main web workflow</strong>: JSON, CSV, TSV, Excel and Microsoft Access (<span class="mono">.mdb</span> / <span class="mono">.accdb</span>, one table or all tables) work offline in this browser, without the agent. Dynamic SQLite/SQL Server is optional and only needed for live queries.</p>
+            <p><strong>Static data is the main web workflow</strong>: JSON, CSV, TSV, Excel and Microsoft Access (<span class="mono">.mdb</span> / <span class="mono">.accdb</span>) work offline in this browser, without the agent. Multi-table sources (Excel worksheets, Access tables, JSON arrays of tables) can be switched, stacked (<strong>All worksheets/All tables</strong>), or combined with <strong>Join tables…</strong> (left join by matching keys; columns from related tables are added to each base row and duplicate names are prefixed with the table name). Dynamic SQLite/SQL Server is optional, uses one read-only SELECT/WITH statement per load (max 1000 rows, no comments or multiple statements), and needs the local agent.</p>
             <ol>
               <li><strong>Import data:</strong> toolbar <strong>Data</strong> → <strong>Import JSON / CSV / Excel</strong>. Excel workbooks with several worksheets show a <strong>Worksheet</strong> picker; choose one sheet or <strong>All worksheets</strong>.</li>
               <li><strong>Check the records:</strong> use <strong>Preview record</strong> and the data chips below it. The status-bar record arrows do the same thing directly on the canvas.</li>
@@ -4189,7 +4193,7 @@
               <li>The web app designs label pages (one page by default; enable <strong>Multi-page templates</strong> in Settings for more). Sheet imposition, gaps, margins and printer calibration belong to the agent/printer profile, so templates stay portable to other printing software.</li>
               <li>Agent &amp; printer → Printer settings stores label-printer profiles: paper size, resolution, language/mode, TCP/spooler/USB connection, darkness, speed, offsets and media sensor. Languages: ZPL and TSPL native or raster; SATO SBPL, Datamax DPL and Intermec IPL raster (exact preview). Browser print has a separate page setup for paper size, orientation, DPI and margins; it does not use printer darkness, speed, offset or gap.</li>
               <li>The agent is optional and on demand: start it while printing, then close it. There is no service or auto-start. The Agent dialog links to the package for your OS on GitHub Releases; on Windows, use a Windows printer queue for USB/shared printers or TCP 9100 for network printers. The status bar shows <strong>Agent offline</strong> when a paired agent is closed and updates automatically. If the agent is running but this site's origin is blocked, the status bar shows <strong>Agent origin blocked</strong> and the dialog suggests restarting it with <span class="mono">-allowed-origins &lt;origin&gt;</span>; agent 1.4.1 already allows loopback, private/LAN IP and <span class="mono">*.local</span> origins automatically.</li>
-              <li>Static data is the primary web workflow: import JSON, CSV, TSV, Excel or Access (<span class="mono">.mdb</span>/<span class="mono">.accdb</span>, optional password); it is stored locally in the browser. Access tables use the same source selector as Excel worksheets. Dynamic SQLite/SQL Server is optional and requires the local agent plus pairing.</li>
+              <li>Static data is the primary web workflow: import JSON (array of records or object with table arrays), CSV, TSV, Excel or Access (<span class="mono">.mdb</span>/<span class="mono">.accdb</span>, optional password); it is stored locally in the browser. Access tables, Excel worksheets and JSON table arrays use the same source selector. For related tables, use <strong>Join tables…</strong> to pick a base table and left-join other tables on matching columns; joined records work with Column format, Preview, Export, Browser print and Agent print. Dynamic SQLite/SQL Server is optional and requires the local agent plus pairing.</li>
               <li>Use <span class="mono">{'{'}{'{'}field{'}'}{'}'}</span> in text, barcode or table cells; bind fields from the Data panel.</li>
               <li>Use <span class="mono">{'{'}{'{'}serial{'}'}{'}'}</span>, <span class="mono">{'{'}{'{'}code{'}'}{'}'}</span> and <span class="mono">{'{'}{'{'}date{'}'}{'}'}</span>; see <strong>Serial numbering &amp; Code generator</strong> above for setup and examples.</li>
               <li>PDF and SVG keep text, shapes, barcodes and tables as vector output. Embedded images remain raster at their source resolution.</li>

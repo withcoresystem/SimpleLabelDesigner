@@ -50,7 +50,7 @@
         // Theme picker
         doc.querySelector('.app-utility button[title="About"]').click();
         const about = await waitFor(() => modal(doc, "Simple Label Designer — Web Edition"), 5000);
-        if (!about.textContent.includes("Version 1.4.1")) throw new Error("about/version section missing");
+        if (!about.textContent.includes("Version 1.4.2")) throw new Error("about/version section missing");
         [...about.querySelectorAll(".modal-foot .btn")].find((item) => item.textContent.trim() === "Settings…").click();
         const settings = await waitFor(() => modal(doc, "Settings"), 5000);
         if (!settings.textContent.includes("Color scheme")) throw new Error("settings/theme section missing");

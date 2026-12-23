@@ -1,0 +1,212 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>SLD PWA static data audit (Access multi-table / JSON / join)</title>
+  <style>
+    body { font: 14px/1.5 monospace; padding: 20px; background: #f8fafc; color: #0f172a; }
+    pre { background: #fff; border: 1px solid #dbe3ec; border-radius: 8px; padding: 14px; white-space: pre-wrap; }
+    iframe { width: 1400px; height: 900px; border: 1px solid #94a3b8; border-radius: 8px; }
+    .ok { color: #047857; } .err { color: #b42318; }
+  </style>
+</head>
+<body>
+  <h1>SLD PWA static data audit</h1>
+  <pre id="out">running…</pre>
+  <iframe id="app" src="/" title="SLD Editor"></iframe>
+  <script>
+    const out = document.getElementById("out");
+    const frame = document.getElementById("app");
+    function log(line, cls = "") { const span = document.createElement("span"); span.className = cls; span.textContent = line + "\n"; out.append(span); }
+    const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+    async function waitFor(fn, timeout = 30000) {
+      const started = Date.now();
+      while (Date.now() - started < timeout) { try { const value = fn(); if (value) return value; } catch {} await sleep(100); }
+      throw new Error("timeout waiting for condition");
+    }
+    const action = (doc, text) => [...doc.querySelectorAll(".app-actions button")].find((item) => item.textContent.trim() === text);
+    const modal = (doc, title) => [...doc.querySelectorAll(".modal")].find((item) => item.querySelector("h2")?.textContent.trim() === title);
+    const fieldByLabel = (scope, label) => [...scope.querySelectorAll("label.field")].find((item) => item.firstChild && item.firstChild.textContent.trim() === label);
+    const statusOf = (doc) => doc.querySelector(".editor-statusbar .status-app")?.textContent || "";
+    async function importFile(doc, win, path, name) {
+      const bytes = await (await win.fetch(path)).arrayBuffer();
+      const input = doc.querySelector('input[type="file"][accept*=".mdb"]');
+      const transfer = new win.DataTransfer();
+      transfer.items.add(new win.File([bytes], name, { type: "application/octet-stream" }));
+      input.files = transfer.files;
+      input.dispatchEvent(new win.Event("change", { bubbles: true }));
+    }
+    async function openData(doc) {
+      action(doc, "Data").click();
+      return await waitFor(() => modal(doc, "Data"), 5000);
+    }
+    async function waitReady(doc) {
+      await waitFor(() => doc.querySelector(".app-toolbar") && doc.querySelector("canvas"), 20000);
+      await waitFor(() => statusOf(doc).includes("Storage ready"), 15000);
+    }
+    async function run() {
+      let doc = frame.contentDocument;
+      let win = frame.contentWindow;
+      try {
+        await waitReady(doc);
+        log("EDITOR READY", "ok");
+
+        // 1. Access multi-table import
+        let data = await openData(doc);
+        await importFile(doc, win, "/test/fixtures/access/sample-relations.mdb", "sample-relations.mdb");
+        await waitFor(() => statusOf(doc).includes("Imported 6 record(s) from sample-relations.mdb"), 20000);
+        log("ACCESS MULTI-TABLE IMPORT OK customers=6", "ok");
+        const tableSelect = () => fieldByLabel(data, "Table")?.querySelector("select");
+        await waitFor(() => tableSelect() && tableSelect().options.length >= 4, 5000);
+        let opts = [...tableSelect().options].map((option) => option.textContent.trim());
+        if (!opts[0].includes("customers (6)") || !opts[1].includes("orders (4)") || !opts[2].includes("products (3)") || !opts[3].includes("All tables (13)")) throw new Error("Access table options wrong: " + opts.join(" | "));
+        if ([...tableSelect().options].some((option) => option.value === "join")) throw new Error("Join option should not exist before applying a join");
+        log("ACCESS TABLE PICKER OK customers/orders/products/All", "ok");
+
+        // 2. Join orders -> customers + products
+        [...data.querySelectorAll("button")].find((button) => button.textContent.trim() === "Join tables…").click();
+        const joinModal = await waitFor(() => modal(doc, "Join tables"), 5000);
+        const baseSelect = () => fieldByLabel(joinModal, "Base table").querySelector("select");
+        baseSelect().value = "orders";
+        baseSelect().dispatchEvent(new win.Event("change", { bubbles: true }));
+        await waitFor(() => joinModal.querySelectorAll(".join-rule").length === 1, 3000);
+        let rules = [...joinModal.querySelectorAll(".join-rule")];
+        if (fieldByLabel(rules[0], "Join table").querySelector("select").value !== "customers") throw new Error("first join table not customers");
+        const left0 = fieldByLabel(rules[0], "Base column").querySelector("select"); if (left0.value !== "customer_id") throw new Error("first join left column not customer_id: value=" + left0.value + " opts=" + [...left0.options].map(o=>o.value).join(","));
+        if (fieldByLabel(rules[0], "Joined column").querySelector("select").value !== "customer_id") throw new Error("first join right column not customer_id");
+        [...joinModal.querySelectorAll("button")].find((button) => button.textContent.includes("Add join")).click();
+        await waitFor(() => joinModal.querySelectorAll(".join-rule").length === 2, 3000);
+        rules = [...joinModal.querySelectorAll(".join-rule")];
+        if (fieldByLabel(rules[1], "Join table").querySelector("select").value !== "products") throw new Error("second join table not products");
+        if (fieldByLabel(rules[1], "Base column").querySelector("select").value !== "product_id") throw new Error("second join left column not product_id");
+        if (fieldByLabel(rules[1], "Joined column").querySelector("select").value !== "product_id") throw new Error("second join right column not product_id");
+        [...joinModal.querySelectorAll("button")].find((button) => button.textContent.trim() === "Apply join").click();
+        await waitFor(() => !modal(doc, "Join tables"), 5000);
+        await waitFor(() => statusOf(doc).includes("Loaded 4 record(s) from sample-relations.mdb · joined orders + customers + products"), 10000);
+        if (tableSelect().value !== "join") throw new Error("table select not set to join: " + tableSelect().value);
+        let chips = data.querySelector(".data-record-preview")?.textContent || "";
+        for (const want of ["order_id", "amount", "name", "Arnold Rimmer", "title", "Chair", "customers.customer_id", "products.product_id"]) {
+          if (!chips.includes(want)) throw new Error(`joined preview missing ${want}: ${chips}`);
+        }
+        log("ACCESS JOIN orders + customers + products OK 4 joined records", "ok");
+
+        // 3. Column format works on joined rows and survives switching table/join
+        [...data.querySelectorAll("button")].find((button) => button.textContent.trim() === "Column format").click();
+        const formatModal = await waitFor(() => modal(doc, "Column format"), 5000);
+        const nameRow = [...formatModal.querySelectorAll(".data-format-row")].find((row) => row.querySelector(".data-format-name")?.textContent.trim() === "name");
+        if (!nameRow) throw new Error("name column missing from Column format");
+        const caseSelect = [...nameRow.querySelectorAll("label.mini-field")].find((item) => item.firstChild && item.firstChild.textContent.trim() === "Case")?.querySelector("select");
+        caseSelect.value = "upper";
+        caseSelect.dispatchEvent(new win.Event("change", { bubbles: true }));
+        [...formatModal.querySelectorAll(".modal-foot .btn")].find((button) => button.textContent.trim() === "Apply").click();
+        await waitFor(() => !modal(doc, "Column format"), 10000);
+        await waitFor(() => (data.querySelector(".data-record-preview")?.textContent || "").includes("ARNOLD RIMMER"), 5000);
+        tableSelect().value = "0";
+        tableSelect().dispatchEvent(new win.Event("change", { bubbles: true }));
+        await waitFor(() => statusOf(doc).includes("from sample-relations.mdb · customers"), 10000);
+        tableSelect().value = "join";
+        tableSelect().dispatchEvent(new win.Event("change", { bubbles: true }));
+        await waitFor(() => statusOf(doc).includes("joined orders + customers + products"), 10000);
+        if (!(data.querySelector(".data-record-preview")?.textContent || "").includes("ARNOLD RIMMER")) throw new Error("column format not re-applied to joined rows");
+        log("JOIN + COLUMN FORMAT + SWITCH TABLE OK", "ok");
+
+        // 4. Binding panel sees joined columns after data change
+        await sleep(700);
+        [...data.querySelectorAll(".modal-foot .btn")].find((button) => button.textContent.trim() === "Bind fields").click();
+        const binding = await waitFor(() => [...doc.querySelectorAll(".modal")].find((item) => item.querySelector("h2")?.textContent.trim() === "Data source & binding"), 10000);
+        await waitFor(() => binding.querySelectorAll(".data-column").length > 0, 5000);
+        const bindingCols = [...binding.querySelectorAll(".data-column strong")].map((item) => item.textContent.trim());
+        for (const want of ["order_id", "name", "title", "amount", "customers.customer_id", "products.product_id"]) {
+          if (!bindingCols.includes(want)) throw new Error(`binding columns missing ${want}: ${bindingCols.join(",")}`);
+        }
+        log("BINDING PANEL JOINED COLUMNS OK", "ok");
+        binding.querySelector(".modal-foot button").click();
+        await waitFor(() => ![...doc.querySelectorAll(".modal")].some((item) => item.querySelector("h2")?.textContent.trim() === "Data source & binding"), 5000);
+
+        // 5. Reload restores multi-table source + join + formats
+        frame.removeEventListener("load", run);
+        frame.contentWindow.location.reload();
+        await new Promise((resolve) => frame.addEventListener("load", resolve, { once: true }));
+        doc = frame.contentDocument;
+        win = frame.contentWindow;
+        await waitReady(doc);
+        data = await openData(doc);
+        const tableSelect2 = () => fieldByLabel(data, "Table")?.querySelector("select");
+        await waitFor(() => tableSelect2() && tableSelect2().value === "join", 10000);
+        if (![...tableSelect2().options].some((option) => option.value === "join" && option.textContent.includes("orders + customers + products"))) throw new Error("joined option not restored");
+        await waitFor(() => (data.querySelector(".data-record-preview")?.textContent || "").includes("ARNOLD RIMMER"), 5000);
+        log("RELOAD RESTORES ACCESS JOIN + FORMATS OK", "ok");
+        [...data.querySelectorAll(".modal-foot .btn")].find((button) => button.textContent.trim() === "Close").click();
+        await waitFor(() => !modal(doc, "Data"), 5000);
+
+        // 6. JSON object with multiple table arrays + join
+        const jsonBytes = new TextEncoder().encode(JSON.stringify({ people: [{ id: 1, name: "An" }, { id: 2, name: "Binh" }], pets: [{ id: 1, owner_id: 1, pet: "Cat" }, { id: 2, owner_id: 9, pet: "Dog" }] }));
+        const inputJson = doc.querySelector('input[type="file"][accept*=".xlsx"]');
+        const transferJson = new win.DataTransfer();
+        transferJson.items.add(new win.File([jsonBytes], "tables.json", { type: "application/json" }));
+        inputJson.files = transferJson.files;
+        inputJson.dispatchEvent(new win.Event("change", { bubbles: true }));
+        await waitFor(() => statusOf(doc).includes("Imported 2 record(s) from tables.json · people"), 15000);
+        data = await openData(doc);
+        const jsonTableSelect = () => fieldByLabel(data, "Table")?.querySelector("select");
+        await waitFor(() => jsonTableSelect() && jsonTableSelect().options.length >= 3, 5000);
+        const jsonOpts = [...jsonTableSelect().options].map((option) => option.textContent.trim());
+        if (!jsonOpts[0].includes("people (2)") || !jsonOpts[1].includes("pets (2)") || !jsonOpts[2].includes("All tables (4)")) throw new Error("JSON table options wrong: " + jsonOpts.join(" | "));
+        [...data.querySelectorAll("button")].find((button) => button.textContent.trim() === "Join tables…").click();
+        const joinModal2 = await waitFor(() => modal(doc, "Join tables"), 5000);
+        const rule = joinModal2.querySelector(".join-rule");
+        if (!rule) throw new Error("JSON join row missing");
+        const rightSelect = fieldByLabel(rule, "Joined column").querySelector("select");
+        rightSelect.value = "owner_id";
+        rightSelect.dispatchEvent(new win.Event("change", { bubbles: true }));
+        [...joinModal2.querySelectorAll("button")].find((button) => button.textContent.trim() === "Apply join").click();
+        await waitFor(() => !modal(doc, "Join tables"), 5000);
+        await waitFor(() => statusOf(doc).includes("joined people + pets"), 10000);
+        await waitFor(() => data.querySelectorAll(".data-record-preview").length > 0, 3000);
+        if (!(data.querySelector(".data-record-preview")?.textContent || "").includes("Cat")) throw new Error("JSON joined row missing Cat: " + data.querySelector(".data-record-preview")?.textContent);
+        log("JSON MULTI-ARRAY TABLES + JOIN OK", "ok");
+        await waitFor(() => fieldByLabel(data, "Table"), 5000);
+        [...data.querySelectorAll(".modal-foot .btn")].find((button) => button.textContent.trim() === "Close").click();
+        await waitFor(() => !modal(doc, "Data"), 5000);
+
+        // 7. JSON single array / wrapped object, TSV still work and clear multi-table picker
+        const inputAny = doc.querySelector('input[type="file"][accept*=".xlsx"]');
+        async function importBytes(name, text, type) {
+          const transfer = new win.DataTransfer();
+          transfer.items.add(new win.File([new TextEncoder().encode(text)], name, { type }));
+          inputAny.files = transfer.files;
+          inputAny.dispatchEvent(new win.Event("change", { bubbles: true }));
+        }
+        await importBytes("rows.json", JSON.stringify([{ code: "A1", qty: 2 }, { code: "A2", qty: 5 }]), "application/json");
+        await waitFor(() => statusOf(doc).includes("Imported 2 record(s) from rows.json"), 10000);
+        data = await openData(doc);
+        if (fieldByLabel(data, "Table")) throw new Error("JSON array should not show a table picker");
+        if (!(data.querySelector(".data-record-preview")?.textContent || "").includes("A1")) throw new Error("JSON array preview missing A1");
+        log("JSON ARRAY IMPORT OK (no table picker)", "ok");
+        [...data.querySelectorAll(".modal-foot .btn")].find((button) => button.textContent.trim() === "Close").click();
+        await waitFor(() => !modal(doc, "Data"), 5000);
+
+        await importBytes("wrapped.json", JSON.stringify({ version: 1, items: [{ code: "B1", qty: 3 }] }), "application/json");
+        await waitFor(() => statusOf(doc).includes("Imported 1 record(s) from wrapped.json"), 10000);
+        if (statusOf(doc).includes("Import failed")) throw new Error("wrapped JSON failed");
+        log("JSON WRAPPED OBJECT IMPORT OK", "ok");
+
+        await importBytes("data.tsv", "name\tqty\nTSV-A\t5\nTSV-B\t6\n", "text/tab-separated-values");
+        await waitFor(() => statusOf(doc).includes("Imported 2 record(s) from data.tsv"), 10000);
+        data = await openData(doc);
+        if (!(data.querySelector(".data-record-preview")?.textContent || "").includes("TSV-A")) throw new Error("TSV preview missing TSV-A");
+        log("TSV IMPORT OK", "ok");
+
+        document.body.dataset.state = "done";
+        document.title = "DONE";
+      } catch (error) {
+        log(`ERROR ${error.message}`, "err");
+        log(`STATUS ${statusOf(doc)}`, "err");
+        document.body.dataset.state = "error";
+        document.title = "ERROR";
+      }
+    }
+    frame.addEventListener("load", run);
+  </script>
+</body>
+</html>
